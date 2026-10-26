@@ -163,7 +163,7 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # или напрямую
 ```
 
-Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.1.0_linux-x86_64.tar.gz`.
+Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
 
 > **Примечание:** для Linux x86_64 используется нативный `cargo build` вместо `cross build` из-за бага GCC (memcmp) в Docker-образе cross. CI-воркфлоу (`release.yml`) учитывает это автоматически.
 
@@ -196,7 +196,7 @@ src/
 - `reqwest` 0.13 + `rustls` (чистый Rust TLS, системные сертификаты)
 - `tokio` 1.53 (асинхронный рантайм)
 - `serde` / `serde_json` (сериализация)
-- `zip` 8.6 (работа с ZIP-архивами)
+- `zip` 9.1 (работа с ZIP-архивами)
 - `sha2` 0.11 (SHA-256)
 - `regex` 1.12 (валидация имени пакета)
 - `toml` 1 (парсинг config.toml)

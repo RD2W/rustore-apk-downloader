@@ -163,7 +163,7 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # or directly
 ```
 
-Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.1.0_linux-x86_64.tar.gz`.
+Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
 
 > **Note:** x86_64 Linux uses native `cargo build` instead of `cross build` due to a GCC memcmp bug in the cross Docker image. The CI workflow (`release.yml`) handles this automatically.
 
@@ -197,7 +197,7 @@ src/
 - `reqwest` 0.13 + `rustls` (pure Rust TLS, native OS cert store)
 - `tokio` 1.53 (async runtime)
 - `serde` / `serde_json` (serialization)
-- `zip` 8.6 (ZIP archive handling)
+- `zip` 9.1 (ZIP archive handling)
 - `sha2` 0.11 (SHA-256 hashing)
 - `regex` 1.12 (package name validation)
 - `toml` 1 (config file parsing)
