@@ -46,7 +46,11 @@ pub fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
             .by_index(i)
             .map_err(|e| DomainError::ValidationError(format!("Error reading ZIP entry: {}", e)))?;
 
-        let file_name = entry.name();
+        // zip 9.x: `name()` returns a Result because file names are not
+        // guaranteed to be valid UTF-8, so decoding can fail.
+        let file_name = entry.name().map_err(|e| {
+            DomainError::ValidationError(format!("Error reading ZIP entry name: {}", e))
+        })?;
 
         if file_name.contains("..") || file_name.starts_with('/') || file_name.contains("../") {
             return Err(DomainError::ValidationError(format!(
@@ -82,7 +86,11 @@ pub fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
         Err(_) => return Ok(false),
     };
 
-    let file_list: Vec<String> = archive.file_names().map(|name| name.to_string()).collect();
+    let file_list: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect();
     let has_manifest = file_list.iter().any(|name| name == "AndroidManifest.xml");
     let has_classes_dex = file_list.iter().any(|name| name == "classes.dex");
 

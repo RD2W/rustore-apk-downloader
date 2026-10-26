@@ -528,7 +528,12 @@ impl AppRepository for RuStoreDownloader {
                     DomainError::ValidationError(format!("Cannot access ZIP entry: {}", e))
                 })?;
 
-                let file_name = file.name().to_string();
+                let file_name = file
+                    .name()
+                    .map_err(|e| {
+                        DomainError::ValidationError(format!("Cannot read ZIP entry name: {}", e))
+                    })?
+                    .into_owned();
                 if file_name.to_lowercase().ends_with(".apk") {
                     apk_files.push(file_name);
                 }
