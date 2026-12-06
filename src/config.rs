@@ -221,7 +221,7 @@ impl Config {
         if !is_localhost && !self.api.base_url.starts_with("https://") {
             return Err(ConfigError::ValidationError(
                 path.to_string(),
-                "api.base_url must use HTTPS scheme; plain http:// is allowed only for localhost test servers"
+                "api.base_url must use HTTPS scheme; plain HTTP is allowed only for localhost test servers"
                     .to_string(),
             ));
         }
