@@ -731,6 +731,19 @@ mod tests {
         format!("http://{}", addr)
     }
 
+    /// Spawns a fake server that records the raw first request and replies 400.
+    /// Returns `(base_url, captured_request)`.
+    async fn spawn_capture_server() -> (String, Arc<Mutex<Option<String>>>) {
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_in_handler = Arc::clone(&captured);
+        let base_url = spawn_test_server(move |request| {
+            *captured_in_handler.lock().unwrap() = Some(request.to_string());
+            Some((400, Vec::new()))
+        })
+        .await;
+        (base_url, captured)
+    }
+
     /// Reads one request, dispatches it to `handler`, and writes the response.
     async fn serve_connection<F>(
         mut socket: tokio::net::TcpStream,
@@ -950,13 +963,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_app_info_sends_rustore_ver_code_header() {
-        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let captured_in_handler = Arc::clone(&captured);
-        let base_url = spawn_test_server(move |request| {
-            *captured_in_handler.lock().unwrap() = Some(request.to_string());
-            Some((400, Vec::new()))
-        })
-        .await;
+        let (base_url, captured) = spawn_capture_server().await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -981,13 +988,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rustore_ver_code_header_value_comes_from_config() {
-        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let captured_in_handler = Arc::clone(&captured);
-        let base_url = spawn_test_server(move |request| {
-            *captured_in_handler.lock().unwrap() = Some(request.to_string());
-            Some((400, Vec::new()))
-        })
-        .await;
+        let (base_url, captured) = spawn_capture_server().await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1212,7 +1213,7 @@ mod tests {
         make_container_zip(&apk_path, &["AndroidManifest.xml", "classes.dex"]);
 
         assert!(
-            crate::util::is_valid_apk_file(apk_path.to_str().unwrap())
+            util::is_valid_apk_file(apk_path.to_str().unwrap())
                 .expect("fixture should be inspectable"),
             "fixture zip with manifest + classes.dex must validate as an APK"
         );
@@ -1263,29 +1264,44 @@ mod tests {
         cursor.into_inner()
     }
 
-    #[tokio::test]
-    async fn download_rejects_traversal_in_api_metadata() {
-        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
-
+    /// Spawns a fake server implementing the full download flow: optional
+    /// `overallInfo` response, a `download-link` pointing at `{base}/file`
+    /// advertising `artifact.len()` bytes, and `GET /file` serving `artifact`.
+    /// Returns the server's base URL.
+    async fn spawn_download_flow_server(
+        overall_info: Option<Vec<u8>>,
+        artifact: Vec<u8>,
+    ) -> String {
         let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let handler_cell = Arc::clone(&base_url_cell);
         let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /applicationData/overallInfo") {
-                Some((200, overall_info_json("../escape", "1.0.0")))
-            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+            if let Some(body) = &overall_info
+                && request.starts_with("GET /applicationData/overallInfo")
+            {
+                return Some((200, body.clone()));
+            }
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
                 let base = handler_cell.lock().unwrap().clone().unwrap();
                 Some((
                     200,
-                    download_link_json(&format!("{}/file", base), apk.len() as u64),
+                    download_link_json(&format!("{}/file", base), artifact.len() as u64),
                 ))
             } else if request.starts_with("GET /file") {
-                Some((200, apk.clone()))
+                Some((200, artifact.clone()))
             } else {
                 None
             }
         })
         .await;
         *base_url_cell.lock().unwrap() = Some(base_url.clone());
+        base_url
+    }
+
+    #[tokio::test]
+    async fn download_rejects_traversal_in_api_metadata() {
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let base_url =
+            spawn_download_flow_server(Some(overall_info_json("../escape", "1.0.0")), apk).await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1322,26 +1338,9 @@ mod tests {
     #[tokio::test]
     async fn download_keeps_temp_files_inside_download_dir() {
         let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
-
-        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let handler_cell = Arc::clone(&base_url_cell);
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /applicationData/overallInfo") {
-                Some((200, overall_info_json("ru.example.app", "1.0.0")))
-            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                let base = handler_cell.lock().unwrap().clone().unwrap();
-                Some((
-                    200,
-                    download_link_json(&format!("{}/file", base), apk.len() as u64),
-                ))
-            } else if request.starts_with("GET /file") {
-                Some((200, apk.clone()))
-            } else {
-                None
-            }
-        })
-        .await;
-        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+        let base_url =
+            spawn_download_flow_server(Some(overall_info_json("ru.example.app", "1.0.0")), apk)
+                .await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1501,24 +1500,7 @@ mod tests {
         // payload must NOT be extracted to disk.
         let apk =
             make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex", "assets/payload.apk"]);
-
-        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let handler_cell = Arc::clone(&base_url_cell);
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("POST /v3/showcase/apps/download-link") {
-                let base = handler_cell.lock().unwrap().clone().unwrap();
-                Some((
-                    200,
-                    download_link_json(&format!("{}/file", base), apk.len() as u64),
-                ))
-            } else if request.starts_with("GET /file") {
-                Some((200, apk.clone()))
-            } else {
-                None
-            }
-        })
-        .await;
-        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+        let base_url = spawn_download_flow_server(None, apk).await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1558,7 +1540,7 @@ mod tests {
         // The finalized file is the ORIGINAL APK: it must still contain the
         // nested payload entry (proving it was renamed, not extracted).
         let final_file = std::fs::File::open(&final_path).unwrap();
-        let archive = zip::ZipArchive::new(final_file).unwrap();
+        let archive = ZipArchive::new(final_file).unwrap();
         let names: Vec<String> = archive
             .file_names()
             .filter_map(Result::ok)
@@ -1579,24 +1561,7 @@ mod tests {
         // classes.dex) but contains TWO .apk entries is ambiguous and must be
         // rejected rather than silently picking one.
         let container = make_container_zip_bytes(&["app1.apk", "app2.apk"]);
-
-        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let handler_cell = Arc::clone(&base_url_cell);
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("POST /v3/showcase/apps/download-link") {
-                let base = handler_cell.lock().unwrap().clone().unwrap();
-                Some((
-                    200,
-                    download_link_json(&format!("{}/file", base), container.len() as u64),
-                ))
-            } else if request.starts_with("GET /file") {
-                Some((200, container.clone()))
-            } else {
-                None
-            }
-        })
-        .await;
-        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+        let base_url = spawn_download_flow_server(None, container).await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1700,8 +1665,8 @@ mod tests {
         std::fs::remove_dir_all(&parent).unwrap();
     }
 
-    fn test_app_info(package: &str, version: &str) -> crate::domain::AppInfo {
-        crate::domain::AppInfo {
+    fn test_app_info(package: &str, version: &str) -> AppInfo {
+        AppInfo {
             app_id: 1,
             app_name: "Test App".to_string(),
             package_name: package.to_string(),
