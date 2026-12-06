@@ -57,16 +57,19 @@ struct AgeRestrictionBody {
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 struct AggregatorInfoResponse {
+    #[allow(dead_code)]
     aggregator_app_id: i64,
+    #[allow(dead_code)]
     company_name: String,
     source: String,
     #[serde(default)]
+    #[allow(dead_code)]
     app_coins: bool,
     #[serde(default)]
     displayed_source: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     source_informer_text: Option<String>,
 }
 
@@ -395,7 +398,11 @@ impl AppRepository for RuStoreDownloader {
         let integration_type = body
             .aggregator_info
             .as_ref()
-            .and_then(|a| a.displayed_source.clone())
+            .map(|a| {
+                a.displayed_source
+                    .clone()
+                    .unwrap_or_else(|| a.source.clone())
+            })
             .unwrap_or_else(|| "rustore".to_string());
 
         Ok(AppInfo {
@@ -1000,6 +1007,55 @@ mod tests {
             request.to_lowercase().contains(&expected_header),
             "Header must use configured value. Actual request:\n{}",
             request
+        );
+    }
+
+    #[tokio::test]
+    async fn integration_type_falls_back_to_source_field() {
+        // /info body: aggregatorInfo { source: "external.ru", displayedSource: null }
+        // get_app_info → info.integration_type == "external.ru"
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                let body = serde_json::json!({
+                    "body": {
+                        "appId": 42,
+                        "appName": "Test App",
+                        "packageName": "ru.example.app",
+                        "versionName": "1.0.0",
+                        "shortDescription": "A test app",
+                        "versionCode": 1,
+                        "minSdkVersion": 21,
+                        "maxSdkVersion": 34,
+                        "targetSdkVersion": 33,
+                        "fileSize": 0,
+                        "iconUrl": "https://example.com/icon.png",
+                        "aggregatorInfo": {
+                            "aggregatorAppId": 7,
+                            "companyName": "External Market",
+                            "source": "external.ru",
+                            "appCoins": false,
+                            "displayedSource": null,
+                            "sourceInformerText": null
+                        }
+                    }
+                })
+                .to_string()
+                .into_bytes();
+                Some((200, body))
+            } else {
+                Some((404, Vec::new()))
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        assert_eq!(
+            info.integration_type, "external.ru",
+            "integration_type must fall back to aggregatorInfo.source when displayedSource is absent"
         );
     }
 
