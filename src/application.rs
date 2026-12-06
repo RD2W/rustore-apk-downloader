@@ -4,6 +4,10 @@ use crate::domain::{AppInfo, DomainError, PackageName};
 ///
 /// Metadata-only read: it must never fetch a download link (that is a side
 /// effect of downloading, not of inspecting an app).
+// Allow `async fn in trait`: these are internal service seams used only within
+// this crate; the returned futures are not required to be `Send` and the traits
+// are never used as `dyn`.
+#[allow(async_fn_in_trait)]
 pub trait AppMetadataSource {
     async fn get_app_info(&self, package_name: &PackageName) -> Result<AppInfo, DomainError>;
 }
@@ -15,6 +19,9 @@ pub trait AppMetadataSource {
 /// The adapter owns the transport (streaming, live size caps, ZIP/APK
 /// classification, extraction and atomic-rename finalization); the application
 /// owns the *sequence*: fetch the link exactly once, then download.
+// Allow `async fn in trait`: see `AppMetadataSource` above — internal seam, no
+// `Send` futures required, never used as `dyn`.
+#[allow(async_fn_in_trait)]
 pub trait AppArtifactSource {
     async fn fetch_download_link(&self, app_id: i64) -> Result<(String, u64), DomainError>;
     async fn download_to_temp(
