@@ -159,7 +159,7 @@ mod tests {
     use std::io::Write;
 
     /// Writes a ZIP archive at `path` containing one entry per name in `entries`.
-    fn make_zip(path: &std::path::Path, entries: &[&str]) {
+    fn make_zip(path: &Path, entries: &[&str]) {
         let file = File::create(path).unwrap();
         let mut writer = zip::ZipWriter::new(file);
         for name in entries {
