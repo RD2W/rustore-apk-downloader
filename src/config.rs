@@ -128,6 +128,13 @@ impl Default for LogConfig {
 
 const ALLOWED_PLACEHOLDERS: [&str; 4] = ["package", "version", "version_code", "app_name"];
 
+/// Windows-reserved device names that cannot be used as file-base names.
+/// Matched case-insensitively against the stem (part before the first dot).
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 impl Config {
     /// Loads config with lookup order:
     /// 1. explicit --config path (must exist)
@@ -297,16 +304,12 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
         ));
     }
 
-    const WINDOWS_RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
     let stem_upper = template
         .split('.')
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    if WINDOWS_RESERVED.contains(&stem_upper.as_str()) {
+    if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
         return Err(ConfigError::ValidationError(
             "download.file_name_template".to_string(),
             "file name template uses a Windows-reserved name".to_string(),
@@ -353,6 +356,14 @@ pub(crate) fn sanitize_component(value: &str) -> String {
         let trimmed_len = result.trim_end_matches(['.', ' ']).len();
         result.truncate(trimmed_len);
         result.push('_');
+    }
+
+    // Windows treats certain names (e.g. CON, NUL, COM1) as device files; if
+    // the stem (part before the first dot) is one of them, prefix an
+    // underscore so the name becomes a harmless regular file.
+    let stem_upper = result.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
+        result.insert(0, '_');
     }
 
     result
@@ -709,5 +720,13 @@ read_timeout_secs = 0
         assert_eq!(sanitize_component("com.example."), "com.example_");
         assert_eq!(sanitize_component("app "), "app_");
         assert_eq!(sanitize_component("app.  "), "app_");
+    }
+
+    #[test]
+    fn sanitize_component_prefixes_windows_reserved_names() {
+        assert_eq!(sanitize_component("CON"), "_CON");
+        assert_eq!(sanitize_component("con"), "_con");
+        assert_eq!(sanitize_component("com1.txt"), "_com1.txt");
+        assert_eq!(sanitize_component("console"), "console"); // not reserved
     }
 }
