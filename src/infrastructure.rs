@@ -1075,12 +1075,7 @@ mod tests {
                 .into_bytes();
                 Some((200, body))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((
-                    200,
-                    serde_json::json!({ "downloadUrls": [] })
-                        .to_string()
-                        .into_bytes(),
-                ))
+                Some((200, empty_download_link_json()))
             } else {
                 Some((404, Vec::new()))
             }
@@ -1111,12 +1106,7 @@ mod tests {
                     overall_info_json_with_null_aggregator("ru.example.app", "1.0.0"),
                 ))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((
-                    200,
-                    serde_json::json!({ "downloadUrls": [] })
-                        .to_string()
-                        .into_bytes(),
-                ))
+                Some((200, empty_download_link_json()))
             } else {
                 None
             }
@@ -1142,12 +1132,7 @@ mod tests {
             if request.starts_with("GET /applicationData/overallInfo") {
                 Some((200, overall_info_json("ru.example.app", "1.0.0")))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((
-                    200,
-                    serde_json::json!({ "downloadUrls": [] })
-                        .to_string()
-                        .into_bytes(),
-                ))
+                Some((200, empty_download_link_json()))
             } else {
                 None
             }
@@ -1338,6 +1323,15 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    /// Builds a `download-link` JSON response body advertising no URLs — the
+    /// marker that an app is served from an external source and nothing is
+    /// downloadable.
+    fn empty_download_link_json() -> Vec<u8> {
+        serde_json::json!({ "downloadUrls": [] })
+            .to_string()
+            .into_bytes()
     }
 
     /// Builds a `download-link` JSON response body pointing at `url` and
