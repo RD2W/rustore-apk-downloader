@@ -5,14 +5,35 @@ use rustore_apk_downloader::{application, cli, config, display, domain, infrastr
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let parsed = cli::parse_args(&args);
+    let program = args.first().map(String::as_str).unwrap_or("rustore");
 
-    let config = config::Config::load(parsed.config_path.as_deref())?;
+    let parsed = match cli::parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            display::print_help_to_stderr(program);
+            std::process::exit(2);
+        }
+    };
+
+    match parsed.action {
+        cli::ParsedAction::Help => {
+            display::print_help(program);
+            std::process::exit(0);
+        }
+        cli::ParsedAction::Version => {
+            display::print_program_version();
+            std::process::exit(0);
+        }
+        cli::ParsedAction::Run(action) => run(action, parsed.config_path.as_deref()).await,
+    }
+}
+
+async fn run(action: cli::Action, config_path: Option<&str>) -> Result<()> {
+    let config = config::Config::load(config_path)?;
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(&config.log.level))
         .init();
 
-    let action = parsed.action;
     let pkg = match &action {
         cli::Action::Info(pkg) | cli::Action::ApkVersion(pkg) | cli::Action::JsonInfo(pkg) => {
             pkg.clone()
@@ -27,7 +48,7 @@ async fn main() -> Result<()> {
 
     match action {
         cli::Action::Info(_) => {
-            println!("Fetching app info for {}...", pkg);
+            display::print_fetching_info(&pkg);
             let info = app_service.get_app_info(&package).await?;
             println!();
             display::print_app_info(&info);
@@ -42,14 +63,14 @@ async fn main() -> Result<()> {
         }
         cli::Action::Download { path, .. } => {
             let path = path.unwrap_or_else(|| config.download.default_path.clone());
-            println!("Fetching app info for {}...", pkg);
+            display::print_fetching_info(&pkg);
             let info = app_service.get_app_info(&package).await?;
             println!();
             display::print_app_info(&info);
             println!();
-            println!("Downloading...");
+            display::print_downloading();
             let path = app_service.download_app(&info, &path).await?;
-            println!("Apk downloaded: {}", path);
+            display::print_download_ok(&path);
         }
     }
 
