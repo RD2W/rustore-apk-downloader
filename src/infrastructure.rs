@@ -685,7 +685,7 @@ mod tests {
     where
         F: Fn(&str) -> Option<(u16, Vec<u8>)>,
     {
-        let Some(request) = read_request_head(&mut socket).await else {
+        let Some(request) = read_request(&mut socket).await else {
             return Ok(());
         };
 
@@ -701,13 +701,16 @@ mod tests {
         Ok(())
     }
 
-    /// Reads the request line + headers and consumes any body, returning the
-    /// head as a string. Consuming the body prevents a reset when a client
-    /// POSTs data and we reply then close the connection.
-    async fn read_request_head(socket: &mut tokio::net::TcpStream) -> Option<String> {
+    /// Reads the full request — request line + headers + body — into a string.
+    ///
+    /// The header terminator and any body bytes that arrive in the same read
+    /// are accounted for, so a body that is delivered together with the headers
+    /// (the common case for a small POST) is not re-read from the socket.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<String> {
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 4096];
 
+        // Read until the header terminator is found.
         let header_end = loop {
             let n = socket.read(&mut chunk).await.ok()?;
             if n == 0 {
@@ -725,18 +728,21 @@ mod tests {
             }
         };
 
-        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let header_len = header_end + 4;
+        let body_len = content_length(&buf[..header_len]);
 
-        let mut remaining = content_length(&buf[..header_end]);
-        while remaining > 0 {
+        // Read any remaining body bytes that did not arrive with the headers.
+        let mut body_received = buf.len().saturating_sub(header_len);
+        while body_received < body_len {
             let n = socket.read(&mut chunk).await.ok()?;
             if n == 0 {
                 return None;
             }
-            remaining = remaining.saturating_sub(n);
+            buf.extend_from_slice(&chunk[..n]);
+            body_received += n;
         }
 
-        Some(head)
+        Some(String::from_utf8_lossy(&buf).into_owned())
     }
 
     /// Extracts the `Content-Length` value from a request head, defaulting to 0.
@@ -850,6 +856,42 @@ mod tests {
             .expect("request should be served");
 
         assert_eq!(response.status().as_u16(), 404);
+    }
+
+    #[tokio::test]
+    async fn test_server_delivers_post_body_to_handler() {
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_in_handler = Arc::clone(&captured);
+        let base_url = spawn_test_server(move |request| {
+            *captured_in_handler.lock().unwrap() = Some(request.to_string());
+            Some((200, b"ok".to_vec()))
+        })
+        .await;
+
+        let client = reqwest::Client::new();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client
+                .post(format!("{}/link", base_url))
+                .body(r#"{"appId": 42}"#)
+                .send(),
+        )
+        .await
+        .expect("POST with body must complete without deadlocking")
+        .expect("POST should be served");
+
+        assert_eq!(response.status().as_u16(), 200);
+
+        let request = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("server should have captured the request");
+        assert!(
+            request.contains(r#"{"appId": 42}"#),
+            "handler must receive the full request including the POST body, got:\n{}",
+            request
+        );
     }
 
     #[tokio::test]
