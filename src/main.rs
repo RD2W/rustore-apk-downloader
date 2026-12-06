@@ -54,13 +54,8 @@ async fn main() -> Result<()> {
             display::print_app_info(&info);
             println!();
             println!("Downloading...");
-            match app_service.download_app(&info, &path).await {
-                Ok(path) => println!("Apk downloaded: {}", path),
-                Err(e) => {
-                    log::error!("Failed to download app: {}", e);
-                    std::process::exit(1);
-                }
-            }
+            let path = app_service.download_app(&info, &path).await?;
+            println!("Apk downloaded: {}", path);
         }
     }
 
