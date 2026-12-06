@@ -216,11 +216,31 @@ impl RuStoreDownloader {
         Ok(normalized)
     }
 
-    /// Checks that a file path is within a given base directory.
+    /// Checks that a file path is a single, non-traversing component placed
+    /// directly inside `base_dir`.
+    ///
+    /// The rendered file name is validated up-front (no separators, `..`, or
+    /// absolute prefixes), so the final path must be exactly `base_dir` joined
+    /// with one file name. The component check runs against the portion of the
+    /// path *relative to* `base_dir` — not the whole absolute path — so the
+    /// base directory's own root/prefix components don't trip the guard.
     fn ensure_within_base(&self, file_path: &str, base_dir: &str) -> Result<(), DomainError> {
         let file = std::path::Path::new(file_path);
         let base = std::path::Path::new(base_dir);
-        if !file.starts_with(base) {
+
+        let bad = match file.strip_prefix(base) {
+            Ok(relative) => relative.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            }),
+            Err(_) => true,
+        };
+
+        if bad || file.parent() != Some(base) {
             return Err(DomainError::FileSystemError(format!(
                 "File path '{}' is outside the download directory",
                 file_path
@@ -610,6 +630,9 @@ impl AppRepository for RuStoreDownloader {
                 .join(&extracted_apk_filename)
                 .to_string_lossy()
                 .to_string();
+
+            // The extracted file must sit directly inside the download dir.
+            self.ensure_within_base(&extracted_apk_path, &sanitized_download_path)?;
 
             log::info!("Extracting APK file to: {}", extracted_apk_path);
 
@@ -1375,5 +1398,38 @@ mod tests {
         let second = temp_path(base, &app);
 
         assert_ne!(first, second, "concurrent temp paths must not collide");
+    }
+
+    #[test]
+    fn ensure_within_base_rejects_parent_dir_escape() {
+        let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
+        assert!(
+            downloader
+                .ensure_within_base("/tmp/out/../evil.apk", "/tmp/out")
+                .is_err(),
+            "a parent-directory escape must be rejected"
+        );
+    }
+
+    #[test]
+    fn ensure_within_base_accepts_file_directly_inside() {
+        let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
+        assert!(
+            downloader
+                .ensure_within_base("/tmp/out/evil.apk", "/tmp/out")
+                .is_ok(),
+            "a plain file directly inside base must be accepted"
+        );
+    }
+
+    #[test]
+    fn ensure_within_base_rejects_subdirectory() {
+        let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
+        assert!(
+            downloader
+                .ensure_within_base("/tmp/out/sub/evil.apk", "/tmp/out")
+                .is_err(),
+            "a file nested in a subdirectory must be rejected"
+        );
     }
 }
