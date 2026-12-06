@@ -158,6 +158,19 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
 
+    /// Writes a ZIP archive at `path` containing one entry per name in `entries`.
+    fn make_zip(path: &std::path::Path, entries: &[&str]) {
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for name in entries {
+            writer
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"fixture").unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
     // ===== validate_package_name tests =====
 
     #[test]
@@ -310,20 +323,98 @@ mod tests {
         }
     }
 
+    // ===== is_valid_apk_file tests =====
+
+    #[test]
+    fn is_valid_apk_file_accepts_manifest_and_dex() {
+        let dir = std::env::temp_dir();
+        let apk_path = dir.join("test_valid_apk.apk");
+        make_zip(&apk_path, &["AndroidManifest.xml", "classes.dex"]);
+
+        let result = is_valid_apk_file(apk_path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert!(result.unwrap());
+
+        std::fs::remove_file(&apk_path).ok();
+    }
+
+    #[test]
+    fn is_valid_apk_file_rejects_missing_manifest() {
+        let dir = std::env::temp_dir();
+        let apk_path = dir.join("test_dex_only.apk");
+        make_zip(&apk_path, &["classes.dex"]);
+
+        let result = is_valid_apk_file(apk_path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+
+        std::fs::remove_file(&apk_path).ok();
+    }
+
+    #[test]
+    fn is_valid_apk_file_rejects_non_zip_content() {
+        let dir = std::env::temp_dir();
+        let txt_path = dir.join("test_not_apk.txt");
+        {
+            let mut file = File::create(&txt_path).unwrap();
+            file.write_all(b"This is not a zip file").unwrap();
+        }
+
+        let result = is_valid_apk_file(txt_path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+
+        std::fs::remove_file(&txt_path).ok();
+    }
+
+    #[test]
+    fn is_valid_apk_file_nonexistent_path_is_false() {
+        let result = is_valid_apk_file("/nonexistent/file.apk");
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+    }
+
+    #[test]
+    fn is_valid_apk_file_rejects_directory() {
+        let dir = std::env::temp_dir();
+        let dir_path = dir.join("test_apk_dir");
+        std::fs::create_dir_all(&dir_path).unwrap();
+
+        let result = is_valid_apk_file(dir_path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+
+        std::fs::remove_dir_all(&dir_path).ok();
+    }
+
     // ===== validate_zip_file tests =====
 
     #[test]
-    fn test_validate_zip_file_with_minimal_zip() {
+    fn validate_zip_file_accepts_plain_entries() {
         let dir = std::env::temp_dir();
         let zip_path = dir.join("test_valid_zip.zip");
-        {
-            let mut file = File::create(&zip_path).unwrap();
-            file.write_all(&[0x50, 0x4B, 0x03, 0x04]).unwrap();
-            file.write_all(&[0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-                .unwrap();
-        }
+        make_zip(&zip_path, &["plain.txt", "sub/dir/file.bin"]);
 
-        let _ = validate_zip_file(zip_path.to_str().unwrap());
+        let result = validate_zip_file(zip_path.to_str().unwrap());
+        assert!(result.is_ok());
+
+        std::fs::remove_file(&zip_path).ok();
+    }
+
+    #[test]
+    fn validate_zip_file_rejects_parent_dir_entry() {
+        let dir = std::env::temp_dir();
+        let zip_path = dir.join("test_evil_zip.zip");
+        make_zip(&zip_path, &["../evil"]);
+
+        let result = validate_zip_file(zip_path.to_str().unwrap());
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            DomainError::ValidationError(msg) => {
+                assert!(msg.contains("../evil"), "unexpected message: {}", msg);
+            }
+            other => panic!("Expected ValidationError, got: {:?}", other),
+        }
 
         std::fs::remove_file(&zip_path).ok();
     }
