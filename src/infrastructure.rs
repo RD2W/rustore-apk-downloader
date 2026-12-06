@@ -148,6 +148,15 @@ fn temp_path(base: &std::path::Path, app: &AppInfo) -> std::path::PathBuf {
     base.join(name)
 }
 
+/// Returns the allowed uncompressed size for the artifact download.
+fn extract_size_limit(expected: u64) -> u64 {
+    const MAX_EXTRACT_CAP: u64 = 8 * 1024 * 1024 * 1024;
+    match expected {
+        0 => MAX_EXTRACT_CAP,
+        n => n.saturating_mul(10).min(MAX_EXTRACT_CAP),
+    }
+}
+
 /// Implementation of AppRepository that interacts with RuStore API
 pub struct RuStoreDownloader {
     client: reqwest::Client,
@@ -627,6 +636,13 @@ impl AppRepository for RuStoreDownloader {
                 let mut apk_file_in_zip = archive.by_name(apk_filename).map_err(|e| {
                     DomainError::ValidationError(format!("Cannot find APK in ZIP: {}", e))
                 })?;
+
+                let declared = apk_file_in_zip.size();
+                if declared > extract_size_limit(expected_size) {
+                    return Err(DomainError::ValidationError(
+                        "ZIP entry exceeds extraction size limit".to_string(),
+                    ));
+                }
 
                 let mut out_file = std::fs::File::create(&extract_temp).map_err(|e| {
                     log::error!("Cannot create temp APK file '{}': {}", extract_temp, e);
@@ -1436,6 +1452,46 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn download_rejects_zip_bomb_entry() {
+        // The ZIP-bomb guard is exercised through the private helper
+        // `extract_size_limit`: a declared uncompressed size above the limit
+        // must be rejected by the extraction branch before `std::io::copy`.
+        const MAX_EXTRACT_CAP: u64 = 8 * 1024 * 1024 * 1024;
+
+        // expected > 0: the limit is expected * 10, so a declared size just
+        // above that must be rejected.
+        let expected: u64 = 100;
+        let declared = expected * 10 + 1;
+        assert!(
+            declared > extract_size_limit(expected),
+            "declared {} must exceed the limit for expected {}",
+            declared,
+            expected
+        );
+
+        // expected == 0: the limit is the absolute cap, so a declared size
+        // above MAX_EXTRACT_CAP must be rejected.
+        let declared = MAX_EXTRACT_CAP + 1;
+        assert!(
+            declared > extract_size_limit(0),
+            "declared {} must exceed the absolute cap",
+            declared
+        );
+    }
+
+    #[test]
+    fn extract_size_limit_returns_expected_values() {
+        const MAX_EXTRACT_CAP: u64 = 8 * 1024 * 1024 * 1024;
+
+        assert_eq!(extract_size_limit(0), MAX_EXTRACT_CAP);
+        assert_eq!(extract_size_limit(10), 100);
+        assert_eq!(extract_size_limit(1_000_000), 10_000_000);
+        // Clamps to the absolute cap instead of scaling past it.
+        assert_eq!(extract_size_limit(MAX_EXTRACT_CAP), MAX_EXTRACT_CAP);
+        assert_eq!(extract_size_limit(u64::MAX), MAX_EXTRACT_CAP);
     }
 
     #[tokio::test]
