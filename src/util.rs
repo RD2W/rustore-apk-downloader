@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn test_package_name_with_path_traversal() {
         let result = validate_package_name("com.example../app");
-        assert!(result.is_err());
+        assert!(matches!(result, Err(DomainError::InvalidPackageName(_))));
     }
 
     #[test]
@@ -284,7 +284,7 @@ mod tests {
     // ===== is_zip_file tests =====
 
     #[test]
-    fn test_is_zip_file_with_real_zip() {
+    fn test_is_zip_file_accepts_pk_magic() {
         // Create a minimal ZIP file
         let dir = std::env::temp_dir();
         let zip_path = dir.join("test_zip_check.zip");

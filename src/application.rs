@@ -36,7 +36,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockRepository {
-        call_count: AtomicUsize,
+        get_info_calls: AtomicUsize,
+        download_calls: AtomicUsize,
         should_fail_get_info: bool,
         should_fail_download: bool,
     }
@@ -44,7 +45,8 @@ mod tests {
     impl MockRepository {
         fn new() -> Self {
             Self {
-                call_count: AtomicUsize::new(0),
+                get_info_calls: AtomicUsize::new(0),
+                download_calls: AtomicUsize::new(0),
                 should_fail_get_info: false,
                 should_fail_download: false,
             }
@@ -52,7 +54,8 @@ mod tests {
 
         fn failing_get_info() -> Self {
             Self {
-                call_count: AtomicUsize::new(0),
+                get_info_calls: AtomicUsize::new(0),
+                download_calls: AtomicUsize::new(0),
                 should_fail_get_info: true,
                 should_fail_download: false,
             }
@@ -60,7 +63,8 @@ mod tests {
 
         fn failing_download() -> Self {
             Self {
-                call_count: AtomicUsize::new(0),
+                get_info_calls: AtomicUsize::new(0),
+                download_calls: AtomicUsize::new(0),
                 should_fail_get_info: false,
                 should_fail_download: true,
             }
@@ -91,7 +95,7 @@ mod tests {
 
     impl AppRepository for MockRepository {
         async fn get_app_info(&self, _package_name: &str) -> Result<AppInfo, DomainError> {
-            self.call_count.fetch_add(1, Ordering::SeqCst);
+            self.get_info_calls.fetch_add(1, Ordering::SeqCst);
             if self.should_fail_get_info {
                 return Err(DomainError::ApiError("Mock: app not found".to_string()));
             }
@@ -103,7 +107,7 @@ mod tests {
             _app_info: &AppInfo,
             _download_path: &str,
         ) -> Result<String, DomainError> {
-            self.call_count.fetch_add(1, Ordering::SeqCst);
+            self.download_calls.fetch_add(1, Ordering::SeqCst);
             if self.should_fail_download {
                 return Err(DomainError::DownloadError(
                     "Mock: download failed".to_string(),
@@ -123,7 +127,8 @@ mod tests {
 
         let path = service.download_app(&info, "/tmp/downloads").await.unwrap();
         assert_eq!(path, "/mock/path/app-1.0.0.apk");
-        assert_eq!(service.repo.call_count.load(Ordering::SeqCst), 2);
+        assert_eq!(service.repo.get_info_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(service.repo.download_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -144,12 +149,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_fails_on_download_error() {
-        let mock_repo = MockRepository::new();
-        let service = AppDownloadService::new(mock_repo);
-
-        let info = service.get_app_info("com.test.app").await.unwrap();
-
         let failing_service = AppDownloadService::new(MockRepository::failing_download());
+
+        let info = failing_service.get_app_info("com.test.app").await.unwrap();
         let result = failing_service.download_app(&info, "/tmp/downloads").await;
 
         assert!(result.is_err());

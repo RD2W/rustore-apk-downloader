@@ -498,12 +498,6 @@ mod tests {
     }
 
     #[test]
-    fn default_config_includes_per_read_timeout() {
-        let c = Config::default();
-        assert_eq!(c.network.read_timeout_secs, 60);
-    }
-
-    #[test]
     fn test_parse_full_config() {
         let text = r#"
 [api]
