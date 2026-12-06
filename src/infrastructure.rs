@@ -1937,8 +1937,8 @@ mod tests {
         let path = temp_path(base, &app);
 
         assert!(
-            path.starts_with(base),
-            "temp path must stay within base for ({:?}, {:?}): {}",
+            path.parent() == Some(base),
+            "temp path must be placed directly inside base for ({:?}, {:?}): {}",
             package,
             version,
             path.display()
@@ -1976,7 +1976,16 @@ mod tests {
     fn temp_path_sanitizes_traversal_components() {
         // Each untrusted component is neutralized regardless of whether it
         // appears in the package name or the version name.
-        let vectors = ["../escape", "/abs/path", "a/b", "a\\b", "../../evil"];
+        let vectors = [
+            "../escape",
+            "/abs/path",
+            "a/b",
+            "a\\b",
+            "../../evil",
+            "../x",
+            "a/../b",
+            "..",
+        ];
         for vector in vectors {
             assert_temp_path_is_safe(vector, "1.0.0");
             assert_temp_path_is_safe("ru.example.app", vector);
@@ -2035,6 +2044,31 @@ mod tests {
                 .ensure_within_base("/tmp/out/sub/evil.apk", "/tmp/out")
                 .is_err(),
             "a file nested in a subdirectory must be rejected"
+        );
+    }
+
+    #[test]
+    fn sanitize_path_rejects_traversal() {
+        let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
+        assert!(matches!(
+            downloader.sanitize_path("/tmp/out/../evil"),
+            Err(DomainError::FileSystemError(_))
+        ));
+        assert!(downloader.sanitize_path("/tmp/out/plain").is_ok());
+    }
+
+    #[test]
+    fn ensure_within_base_rejects_sibling_prefix() {
+        let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
+        assert!(
+            downloader
+                .ensure_within_base("/tmp/base2/evil.apk", "/tmp/base")
+                .is_err()
+        );
+        assert!(
+            downloader
+                .ensure_within_base("/tmp/base/evil.apk", "/tmp/base")
+                .is_ok()
         );
     }
 
