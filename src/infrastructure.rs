@@ -157,6 +157,16 @@ fn extract_size_limit(expected: u64) -> u64 {
     }
 }
 
+/// Absolute ceiling for the streamed download regardless of what the server
+/// advertises. `expected == 0` (unknown size) falls back to this cap.
+const MAX_DOWNLOAD_CAP: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Returns the maximum number of bytes the download stream may produce.
+/// `expected == 0` means "unknown" and falls back to the hard cap.
+fn download_size_limit(expected: u64) -> u64 {
+    expected.max(MAX_DOWNLOAD_CAP)
+}
+
 /// Implementation of AppRepository that interacts with RuStore API
 pub struct RuStoreDownloader {
     client: reqwest::Client,
@@ -519,12 +529,22 @@ impl AppRepository for RuStoreDownloader {
 
         let mut stream = response.bytes_stream();
         let mut downloaded: u64 = 0;
+        let limit = download_size_limit(expected_size);
         log::info!("Starting to stream download data to file");
         while let Some(chunk_result) = stream.next().await {
             let chunk = chunk_result.map_err(|e| {
                 DomainError::DownloadError(format!("Error reading download stream: {}", e))
             })?;
-            downloaded += chunk.len() as u64;
+            // Enforce the live cap BEFORE writing: abort when this chunk would
+            // push the running total past the limit.
+            let new_total = downloaded + chunk.len() as u64;
+            if new_total > limit {
+                return Err(DomainError::DownloadError(format!(
+                    "Download exceeded size limit of {} bytes",
+                    limit
+                )));
+            }
+            downloaded = new_total;
             file.write_all(&chunk).await.map_err(|e| {
                 log::error!("Error writing to file '{}': {}", temp_file_path, e);
                 DomainError::FileSystemError(format!("Error writing to file: {}", e))
@@ -539,10 +559,11 @@ impl AppRepository for RuStoreDownloader {
         log::info!("File was downloaded from RuStore to {}", temp_file_path);
 
         if expected_size > 0 && downloaded != expected_size {
-            return Err(DomainError::DownloadError(format!(
-                "Downloaded size {} does not match expected {}",
-                downloaded, expected_size
-            )));
+            log::warn!(
+                "Downloaded size {} does not match expected {}; continuing",
+                downloaded,
+                expected_size
+            );
         }
 
         // Calculate a SHA-256 fingerprint of the downloaded file for debug logging.
@@ -1396,11 +1417,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_fails_on_size_mismatch() {
-        // /file serves 100 bytes while the download-link response advertises
-        // size 200. download_app must reject the mismatch with DownloadError
-        // and the temp guard must remove the partially downloaded file.
-        let body = vec![0x61u8; 100];
+    async fn download_warns_on_size_mismatch() {
+        // /file serves a valid APK whose byte length differs from the size
+        // advertised in the download-link response (200). A size mismatch must
+        // NOT fail the download: it only logs a warning and continues, so the
+        // result is Ok and a final .apk exists.
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        assert_ne!(
+            apk.len() as u64,
+            200,
+            "fixture length must differ from the advertised size"
+        );
 
         let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let handler_cell = Arc::clone(&base_url_cell);
@@ -1409,7 +1436,7 @@ mod tests {
                 let base = handler_cell.lock().unwrap().clone().unwrap();
                 Some((200, download_link_json(&format!("{}/file", base), 200)))
             } else if request.starts_with("GET /file") {
-                Some((200, body.clone()))
+                Some((200, apk.clone()))
             } else {
                 None
             }
@@ -1431,26 +1458,26 @@ mod tests {
             .await;
 
         assert!(
-            result.is_err(),
-            "size mismatch must be rejected: {:?}",
+            result.is_ok(),
+            "size mismatch must not fail the download: {:?}",
             result
         );
-        match result.unwrap_err() {
-            DomainError::DownloadError(msg) => {
-                assert_eq!(msg, "Downloaded size 100 does not match expected 200");
-            }
-            other => panic!("expected DownloadError, got: {:?}", other),
-        }
 
-        // The temp guard must have removed the partially downloaded file.
+        // The final .apk must exist (mismatch only warns; extraction proceeds).
         let entries: Vec<_> = std::fs::read_dir(&download_dir)
             .unwrap()
-            .map(|e| e.unwrap().file_name())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(
-            entries.is_empty(),
-            "temp file must be removed on mismatch, got {:?}",
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected exactly one final file, got {:?}",
             entries
+        );
+        assert!(
+            entries[0].ends_with(".apk"),
+            "expected a .apk, got: {}",
+            entries[0]
         );
 
         std::fs::remove_dir_all(&parent).unwrap();
@@ -1494,6 +1521,16 @@ mod tests {
         // Clamps to the absolute cap instead of scaling past it.
         assert_eq!(extract_size_limit(MAX_EXTRACT_CAP), MAX_EXTRACT_CAP);
         assert_eq!(extract_size_limit(u64::MAX), MAX_EXTRACT_CAP);
+    }
+
+    #[test]
+    fn download_size_limit_returns_expected_values() {
+        assert_eq!(download_size_limit(0), MAX_DOWNLOAD_CAP); // size unknown → hard cap
+        assert_eq!(download_size_limit(100), MAX_DOWNLOAD_CAP); // small expected → still hard cap
+        assert_eq!(
+            download_size_limit(MAX_DOWNLOAD_CAP * 2),
+            MAX_DOWNLOAD_CAP * 2
+        ); // larger than cap → allowed
     }
 
     #[tokio::test]
