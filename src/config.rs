@@ -196,10 +196,40 @@ impl Config {
             )
         })?;
 
+        if self.network.request_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.request_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
+        if self.network.download_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.download_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
         if self.network.read_timeout_secs == 0 {
             return Err(ConfigError::ValidationError(
                 path.to_string(),
                 "network.read_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
+
+        let is_localhost = self.api.base_url.starts_with("http://127.0.0.1")
+            || self.api.base_url.starts_with("http://localhost")
+            || self.api.base_url.starts_with("http://[::1]");
+        if !is_localhost && !self.api.base_url.starts_with("https://") {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "api.base_url must use HTTPS scheme; plain http:// is allowed only for localhost test servers"
+                    .to_string(),
+            ));
+        }
+
+        if self.api.rustore_ver_code.trim().is_empty() {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "api.rustore_ver_code must not be empty".to_string(),
             ));
         }
 
@@ -233,6 +263,16 @@ impl Config {
                 format!(
                     "invalid device.sdk_version {}; must be 21 or higher",
                     self.device.sdk_version
+                ),
+            ));
+        }
+        const VALID_SCREEN_DENSITIES: [i64; 6] = [120, 160, 240, 320, 480, 640];
+        if !VALID_SCREEN_DENSITIES.contains(&self.device.screen_density) {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                format!(
+                    "invalid device.screen_density {}; allowed: {:?}",
+                    self.device.screen_density, VALID_SCREEN_DENSITIES
                 ),
             ));
         }
@@ -572,6 +612,105 @@ mobile_services = ["GMS", "NOKIA"]
     #[test]
     fn test_unknown_key_is_rejected() {
         assert!(toml::from_str::<Config>("[api]\nbase_uri = \"typo\"").is_err());
+    }
+
+    #[test]
+    fn validate_rejects_zero_request_and_download_timeouts() {
+        let req = write_temp_config(
+            "rustore-test-zero-req-timeout.toml",
+            "[network]\nrequest_timeout_secs = 0\n",
+        );
+        let err = Config::load(Some(req.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&req).unwrap();
+        assert!(
+            err.to_string().contains("request_timeout_secs"),
+            "must mention request_timeout_secs: {}",
+            err
+        );
+
+        let dl = write_temp_config(
+            "rustore-test-zero-dl-timeout.toml",
+            "[network]\ndownload_timeout_secs = 0\n",
+        );
+        let err = Config::load(Some(dl.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&dl).unwrap();
+        assert!(
+            err.to_string().contains("download_timeout_secs"),
+            "must mention download_timeout_secs: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn validate_rejects_plain_http_base_url() {
+        let bad = write_temp_config(
+            "rustore-test-bad-baseurl.toml",
+            "[api]\nbase_url = \"http://example.com\"\n",
+        );
+        let err = Config::load(Some(bad.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&bad).unwrap();
+        assert!(
+            err.to_string().contains("base_url"),
+            "must mention base_url: {}",
+            err
+        );
+        assert!(
+            err.to_string().contains("HTTPS"),
+            "must mention HTTPS: {}",
+            err
+        );
+
+        let ok = write_temp_config(
+            "rustore-test-good-baseurl.toml",
+            "[api]\nbase_url = \"https://example.com\"\n",
+        );
+        assert!(Config::load(Some(ok.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&ok).unwrap();
+
+        // Plain http on localhost (test/mock servers) must be accepted.
+        let local = write_temp_config(
+            "rustore-test-local-baseurl.toml",
+            "[api]\nbase_url = \"http://127.0.0.1:8080\"\n",
+        );
+        assert!(Config::load(Some(local.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&local).unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_invalid_screen_density() {
+        let bad = write_temp_config(
+            "rustore-test-bad-density.toml",
+            "[device]\nscreen_density = 123\n",
+        );
+        let err = Config::load(Some(bad.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&bad).unwrap();
+        assert!(
+            err.to_string().contains("screen_density"),
+            "must mention screen_density: {}",
+            err
+        );
+
+        let ok = write_temp_config(
+            "rustore-test-good-density.toml",
+            "[device]\nscreen_density = 480\n",
+        );
+        assert!(Config::load(Some(ok.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&ok).unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_empty_rustore_ver_code() {
+        let path = write_temp_config(
+            "rustore-test-empty-vercode.toml",
+            "[api]\nrustore_ver_code = \"  \"\n",
+        );
+        let err = Config::load(Some(path.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            err.to_string().contains("rustore_ver_code"),
+            "must mention rustore_ver_code: {}",
+            err
+        );
     }
 
     #[test]
