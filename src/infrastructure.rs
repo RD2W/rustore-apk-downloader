@@ -1936,8 +1936,9 @@ mod tests {
         let base = std::path::Path::new("/downloads");
         let path = temp_path(base, &app);
 
-        assert!(
-            path.parent() == Some(base),
+        assert_eq!(
+            path.parent(),
+            Some(base),
             "temp path must be placed directly inside base for ({:?}, {:?}): {}",
             package,
             version,
