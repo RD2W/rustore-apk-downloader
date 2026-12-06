@@ -1453,10 +1453,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_rejects_traversal_in_api_metadata() {
+    async fn download_sanitizes_hostile_version_name() {
         let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
-        let base_url =
-            spawn_download_flow_server(Some(overall_info_json("../escape", "1.0.0")), apk).await;
+        let base_url = spawn_download_flow_server(
+            Some(overall_info_json("ru.example.app", "../../evil")),
+            apk,
+        )
+        .await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -1465,26 +1468,40 @@ mod tests {
         let parent = uniq_temp_dir("rustore-traversal");
         let download_dir = parent.join("download");
 
-        // The overallInfo advertises package_name "../escape". The download
-        // must be rejected rather than creating a file outside the dir.
-        let info = downloader.get_app_info("ru.example.app").await;
-        if let Ok(info) = info {
-            let result = downloader
-                .download_app(&info, download_dir.to_str().unwrap())
-                .await;
-            assert!(
-                result.is_err(),
-                "traversing metadata must be rejected, got: {:?}",
-                result
-            );
-        }
-
-        // No file may have been created outside the download directory.
-        let escaped = parent.join("escape-1.0.0.tmp");
+        // The overallInfo advertises version_name "../../evil". It must not be
+        // validated as a package name, but the sanitizer in the download path
+        // must scrub it so no file lands outside the download directory.
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
         assert!(
-            !escaped.exists(),
-            "temp file must not be created outside the download dir: {}",
-            escaped.display()
+            result.is_ok(),
+            "valid package with hostile version must still download"
+        );
+
+        let entries: Vec<_> = std::fs::read_dir(&download_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "exactly one .apk expected, got {:?}",
+            entries
+        );
+        let name = entries[0].to_string_lossy().to_string();
+        assert!(
+            !name.contains('/') && !name.contains('\\') && !name.contains(".."),
+            "unsafe name: {name}"
+        );
+        assert!(
+            name.ends_with(".apk"),
+            "downloaded artifact must end in .apk, got: {name}"
+        );
+        assert!(
+            !parent.join("evil").exists(),
+            "no evil file/dir may be created outside the download dir"
         );
 
         std::fs::remove_dir_all(&parent).unwrap();
