@@ -174,6 +174,29 @@ fn download_size_limit(expected: u64) -> u64 {
     expected.max(MAX_DOWNLOAD_CAP)
 }
 
+/// Creates a temporary file at `path`, failing if the path already exists.
+///
+/// `create_new(true)` never truncates an existing file and never follows a
+/// symlink, so a pre-created symlink at a predicted temp path cannot redirect
+/// the write to an attacker-chosen target.
+async fn create_temp_file(path: &str) -> Result<tokio::fs::File, DomainError> {
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map_err(|e| DomainError::FileSystemError(format!("Cannot create temporary file: {e}")))
+}
+
+/// Synchronous counterpart of [`create_temp_file`] for the ZIP extract step.
+fn create_temp_file_sync(path: &str) -> Result<std::fs::File, DomainError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| DomainError::FileSystemError(format!("Cannot create temporary file: {e}")))
+}
+
 /// Implementation of AppRepository that interacts with RuStore API
 pub struct RuStoreDownloader {
     client: reqwest::Client,
@@ -528,10 +551,7 @@ impl AppRepository for RuStoreDownloader {
 
         // Stream the response to a temporary file
         log::info!("Creating temporary file: {}", temp_file_path);
-        let mut file = fs::File::create(&temp_file_path).await.map_err(|e| {
-            log::error!("Cannot create temporary file '{}': {}", temp_file_path, e);
-            DomainError::FileSystemError(format!("Cannot create temporary file: {}", e))
-        })?;
+        let mut file = create_temp_file(&temp_file_path).await?;
 
         let mut temp_guard = TempFileGuard::new(temp_file_path.clone());
 
@@ -676,10 +696,7 @@ impl AppRepository for RuStoreDownloader {
                     ));
                 }
 
-                let mut out_file = std::fs::File::create(&extract_temp).map_err(|e| {
-                    log::error!("Cannot create temp APK file '{}': {}", extract_temp, e);
-                    DomainError::FileSystemError(format!("Cannot create APK file: {}", e))
-                })?;
+                let mut out_file = create_temp_file_sync(&extract_temp)?;
 
                 std::io::copy(&mut apk_file_in_zip, &mut out_file).map_err(|e| {
                     DomainError::FileSystemError(format!("Cannot extract APK from ZIP: {}", e))
@@ -1858,6 +1875,17 @@ mod tests {
         let second = temp_path(base, &app);
 
         assert_ne!(first, second, "concurrent temp paths must not collide");
+    }
+
+    #[tokio::test]
+    async fn create_temp_file_refuses_existing_path() {
+        let dir = uniq_temp_dir("create-new");
+        let path = dir.join("occupied.tmp");
+        std::fs::write(&path, b"old").unwrap();
+        let result = create_temp_file(path.to_str().unwrap()).await;
+        assert!(result.is_err(), "must not open/truncate an existing path");
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
