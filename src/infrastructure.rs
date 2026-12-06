@@ -46,23 +46,29 @@ struct AppBody {
 
 #[derive(Deserialize)]
 struct RatingBody {
-    average: f64,
-    votes: u64,
+    #[serde(default)]
+    average: Option<f64>,
+    #[serde(default)]
+    votes: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct AgeRestrictionBody {
-    category: String,
+    #[serde(default)]
+    category: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct AggregatorInfoResponse {
+    #[serde(default)]
     #[allow(dead_code)]
-    aggregator_app_id: i64,
+    aggregator_app_id: Option<i64>,
+    #[serde(default)]
     #[allow(dead_code)]
-    company_name: String,
-    source: String,
+    company_name: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
     app_coins: bool,
@@ -83,7 +89,8 @@ struct DownloadLinkResponse {
 #[serde(rename_all = "camelCase")]
 struct DownloadUrl {
     url: String,
-    size: u64,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 /// Guard that removes a temporary file on drop unless consumed (renamed).
@@ -350,7 +357,7 @@ impl RuStoreDownloader {
 
         dl.download_urls
             .first()
-            .map(|du| (du.url.clone(), du.size))
+            .map(|du| (du.url.clone(), du.size.unwrap_or_default()))
             .ok_or_else(|| {
                 DomainError::DownloadUnavailable(
                     "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
@@ -421,7 +428,8 @@ impl AppRepository for RuStoreDownloader {
             .map(|a| {
                 a.displayed_source
                     .clone()
-                    .unwrap_or_else(|| a.source.clone())
+                    .or_else(|| a.source.clone())
+                    .unwrap_or_else(|| "rustore".to_string())
             })
             .unwrap_or_else(|| "rustore".to_string());
 
@@ -440,11 +448,11 @@ impl AppRepository for RuStoreDownloader {
             download_url,
             integration_type,
             rating: body.rating.map(|r| crate::domain::Rating {
-                average: r.average,
-                votes: r.votes,
+                average: r.average.unwrap_or_default(),
+                votes: r.votes.unwrap_or_default(),
             }),
             whats_new: body.whats_new,
-            age_restriction: body.age_restriction.map(|a| a.category),
+            age_restriction: body.age_restriction.and_then(|a| a.category),
             app_ver_updated_at: body.app_ver_updated_at,
             signature: body.signature,
         })
@@ -1091,6 +1099,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_app_info_tolerates_null_aggregator_fields() {
+        // A legitimate API variant may advertise aggregatorInfo with null
+        // untrusted members (aggregatorAppId/companyName/source). Serde must
+        // degrade gracefully instead of failing the whole overallInfo parse,
+        // and integration_type must fall back to the displayedSource "aosp".
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((
+                    200,
+                    overall_info_json_with_null_aggregator("ru.example.app", "1.0.0"),
+                ))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                Some((
+                    200,
+                    serde_json::json!({ "downloadUrls": [] })
+                        .to_string()
+                        .into_bytes(),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        assert_eq!(
+            info.integration_type, "aosp",
+            "integration_type must fall back to displayedSource when the aggregator fields are null"
+        );
+    }
+
+    #[tokio::test]
     async fn get_app_info_keeps_none_for_external_app() {
         // An empty downloadUrls array means the app is served from an external
         // source: get_app_info must still succeed, with download_url == None.
@@ -1261,6 +1305,35 @@ mod tests {
                 "targetSdkVersion": 33,
                 "fileSize": 0,
                 "iconUrl": "https://example.com/icon.png"
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// Builds an `overallInfo` JSON response body identical to `overall_info_json`
+    /// but with an `aggregatorInfo` field whose untrusted members are all `null`
+    /// (aggregatorAppId/companyName/source) and `displayedSource: "aosp"`.
+    fn overall_info_json_with_null_aggregator(package_name: &str, version_name: &str) -> Vec<u8> {
+        serde_json::json!({
+            "body": {
+                "appId": 42,
+                "appName": "Test App",
+                "packageName": package_name,
+                "versionName": version_name,
+                "shortDescription": "A test app",
+                "versionCode": 1,
+                "minSdkVersion": 21,
+                "maxSdkVersion": 34,
+                "targetSdkVersion": 33,
+                "fileSize": 0,
+                "iconUrl": "https://example.com/icon.png",
+                "aggregatorInfo": {
+                    "aggregatorAppId": null,
+                    "companyName": null,
+                    "source": null,
+                    "displayedSource": "aosp"
+                }
             }
         })
         .to_string()
