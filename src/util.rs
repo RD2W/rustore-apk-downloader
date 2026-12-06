@@ -31,7 +31,11 @@ pub async fn calculate_file_hash(file_path: &str) -> std::io::Result<String> {
 
 /// Removes terminal control characters (e.g. ANSI escape sequences) from an
 /// untrusted string before it is printed to the terminal. Keeps `\n` and `\t`.
-pub(crate) fn sanitize_for_display(value: &str) -> String {
+///
+/// `pub` (not `pub(crate)`) so the binary crate can sanitize raw values it
+/// prints directly (e.g. `version_name` from the `ApkVersion` action), which
+/// lives outside the library crate's `pub(crate)` visibility.
+pub fn sanitize_for_display(value: &str) -> String {
     value
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')

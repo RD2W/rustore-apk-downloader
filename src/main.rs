@@ -55,7 +55,11 @@ async fn run(action: cli::Action, config_path: Option<&str>) -> Result<()> {
         }
         cli::Action::ApkVersion(_) => {
             let info = app_service.get_app_info(&package).await?;
-            println!("{} ({})", info.version_name, info.version_code);
+            println!(
+                "{} ({})",
+                rustore_apk_downloader::util::sanitize_for_display(&info.version_name),
+                info.version_code
+            );
         }
         cli::Action::JsonInfo(_) => {
             let info = app_service.get_app_info(&package).await?;

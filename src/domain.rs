@@ -36,11 +36,16 @@ pub struct AppInfo {
 
 impl fmt::Display for AppInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
+        // `app_name`, `version_name` and `short_description` originate from the
+        // untrusted API response; sanitize the whole rendered string so no
+        // ANSI/control byte can ever reach a terminal through Display (the
+        // application layer formats `AppInfo` via `{}` when logging). `util`
+        // has no dependency on `domain`, so this introduces no cycle.
+        let rendered = format!(
             "{} ({}) v{} — {}",
             self.app_name, self.package_name, self.version_name, self.short_description
-        )
+        );
+        f.write_str(&crate::util::sanitize_for_display(&rendered))
     }
 }
 
@@ -148,6 +153,29 @@ mod tests {
         assert!(display.contains("Example App"));
         assert!(display.contains("com.example.app"));
         assert!(display.contains("1.2.3"));
+    }
+
+    #[test]
+    fn app_info_display_strips_terminal_escape_bytes() {
+        // `version_name` and `short_description` come from the untrusted API
+        // response. Display(fmt) is what the application layer logs at `info`,
+        // so a "\x1b" injected into either field must never surface as a raw
+        // ESC byte through `to_string()`.
+        let mut app_info = mock_app_info();
+        app_info.version_name = "\x1b[31m1.0.0".to_string();
+        app_info.short_description = "desc \x1b[32mgreen".to_string();
+
+        let display = app_info.to_string();
+        assert!(
+            !display.contains('\u{1b}'),
+            "Display must strip ESC control bytes, got: {:?}",
+            display
+        );
+        // Ordinary printable content survives.
+        assert!(display.contains("Example App"));
+        assert!(display.contains("1.0.0"));
+        // The ESC is gone but the rest of the ANSI sequence is harmless text.
+        assert!(!display.contains("\x1b[31m"));
     }
 
     #[test]

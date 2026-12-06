@@ -77,7 +77,7 @@ struct AggregatorInfoResponse {
     source: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
-    app_coins: bool,
+    app_coins: Option<bool>,
     #[serde(default)]
     displayed_source: Option<String>,
     #[serde(default)]
@@ -198,7 +198,7 @@ impl AppMetadataSource for RuStoreDownloader {
         log::info!(
             "Successfully found app: {}, version: {}, company: {}",
             package_name.as_str(),
-            body.version_name,
+            util::sanitize_for_display(&body.version_name),
             util::sanitize_for_display(body.company_name.as_deref().unwrap_or("N/A"))
         );
 

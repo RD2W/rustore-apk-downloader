@@ -207,9 +207,7 @@ impl Config {
             ));
         }
 
-        let is_localhost = self.api.base_url.starts_with("http://127.0.0.1")
-            || self.api.base_url.starts_with("http://localhost")
-            || self.api.base_url.starts_with("http://[::1]");
+        let is_localhost = is_localhost_http(&self.api.base_url);
         if !is_localhost && !self.api.base_url.starts_with("https://") {
             return Err(ConfigError::ValidationError(
                 path.to_string(),
@@ -283,6 +281,25 @@ impl Config {
 
         Ok(())
     }
+}
+
+/// Returns `true` if `base_url` is a plain-HTTP localhost URL (allowed for
+/// test/mock servers). Each candidate host must be followed by `:`, `/` or the
+/// end of the string so a value like `http://127.0.0.1evil.com` is not
+/// mistaken for loopback — `http://127.0.0.1` is only a prefix here when the
+/// next character is a host-separator we accept.
+fn is_localhost_http(base_url: &str) -> bool {
+    const HOSTS: [&str; 3] = ["http://127.0.0.1", "http://localhost", "http://[::1]"];
+    HOSTS.iter().any(|host| {
+        if !base_url.starts_with(host) {
+            return false;
+        }
+        // Next char must be a port separator, path separator, or end of input.
+        base_url[host.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == ':' || c == '/')
+    })
 }
 
 /// Checks that a file name template contains only known placeholders and is a
@@ -601,6 +618,42 @@ mobile_services = ["GMS", "NOKIA"]
         );
         assert!(Config::load(Some(local.to_str().unwrap())).is_ok());
         std::fs::remove_file(&local).unwrap();
+    }
+
+    #[test]
+    fn validate_host_boundary_for_plain_http_localhost() {
+        // A host prefix bug (starts_with + no following-character check) would
+        // accept `http://127.0.0.1evil.com` as loopback. The boundary check must
+        // reject it while still accepting genuine loopback variants.
+        let cases: &[(&str, bool)] = &[
+            // Ok: port, path, or bare localhost form.
+            ("http://127.0.0.1:8080", true),
+            ("http://127.0.0.1/", true),
+            ("http://localhost", true),
+            ("http://localhost:9000", true),
+            ("http://[::1]", true),
+            ("http://[::1]:80", true),
+            // Err: host is a proper prefix of a longer, non-loopback host.
+            ("http://127.0.0.1evil.com", false),
+            ("http://localhostevil.com", false),
+            // Err: plain http to a remote host is still rejected.
+            ("http://example.com", false),
+        ];
+
+        for (i, (base_url, expected_ok)) in cases.iter().enumerate() {
+            let path = write_temp_config(
+                &format!("rustore-test-hostbound-{i}.toml"),
+                &format!("[api]\nbase_url = \"{base_url}\"\n"),
+            );
+            let result = Config::load(Some(path.to_str().unwrap()));
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                result.is_ok(),
+                *expected_ok,
+                "base_url = {base_url:?} expected {}",
+                if *expected_ok { "Ok" } else { "Err" }
+            );
+        }
     }
 
     #[test]

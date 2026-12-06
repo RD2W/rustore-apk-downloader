@@ -250,6 +250,7 @@ pub fn overall_info_json_with_null_aggregator(package_name: &str, version_name: 
                 "aggregatorAppId": null,
                 "companyName": null,
                 "source": null,
+                "appCoins": null,
                 "displayedSource": "aosp"
             }
         }
