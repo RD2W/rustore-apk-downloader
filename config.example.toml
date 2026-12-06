@@ -9,6 +9,7 @@ rustore_ver_code = "1000"
 [network]
 request_timeout_secs = 30
 download_timeout_secs = 300
+read_timeout_secs = 60
 
 [download]
 default_path = "./downloads"

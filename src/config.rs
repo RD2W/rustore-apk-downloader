@@ -53,6 +53,7 @@ impl Default for ApiConfig {
 pub struct NetworkConfig {
     pub request_timeout_secs: u64,
     pub download_timeout_secs: u64,
+    pub read_timeout_secs: u64,
 }
 
 impl Default for NetworkConfig {
@@ -60,6 +61,7 @@ impl Default for NetworkConfig {
         Self {
             request_timeout_secs: 30,
             download_timeout_secs: 300,
+            read_timeout_secs: 60,
         }
     }
 }
@@ -186,6 +188,13 @@ impl Config {
                 ),
             )
         })?;
+
+        if self.network.read_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.read_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
 
         const VALID_ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
         for abi in &self.device.supported_abis {
@@ -416,6 +425,7 @@ mod tests {
         assert_eq!(c.api.rustore_ver_code, "1000");
         assert_eq!(c.network.request_timeout_secs, 30);
         assert_eq!(c.network.download_timeout_secs, 300);
+        assert_eq!(c.network.read_timeout_secs, 60);
         assert_eq!(c.download.default_path, "./downloads");
         assert_eq!(c.download.file_name_template, "{package}-{version}.apk");
         assert_eq!(c.device.supported_abis, vec!["arm64-v8a"]);
@@ -428,6 +438,12 @@ mod tests {
     }
 
     #[test]
+    fn default_config_includes_per_read_timeout() {
+        let c = Config::default();
+        assert_eq!(c.network.read_timeout_secs, 60);
+    }
+
+    #[test]
     fn test_parse_full_config() {
         let text = r#"
 [api]
@@ -437,6 +453,7 @@ rustore_ver_code = "1001"
 [network]
 request_timeout_secs = 10
 download_timeout_secs = 60
+read_timeout_secs = 45
 
 [download]
 default_path = "/tmp/apks"
@@ -450,6 +467,7 @@ level = "debug"
         assert_eq!(c.api.rustore_ver_code, "1001");
         assert_eq!(c.network.request_timeout_secs, 10);
         assert_eq!(c.network.download_timeout_secs, 60);
+        assert_eq!(c.network.read_timeout_secs, 45);
         assert_eq!(c.download.default_path, "/tmp/apks");
         assert_eq!(c.download.file_name_template, "{package}.apk");
         assert_eq!(c.log.level, "debug");
@@ -534,6 +552,21 @@ mobile_services = ["GMS", "NOKIA"]
     #[test]
     fn test_unknown_key_is_rejected() {
         assert!(toml::from_str::<Config>("[api]\nbase_uri = \"typo\"").is_err());
+    }
+
+    #[test]
+    fn test_network_read_timeout_validation_rejects_zero() {
+        let text = r#"
+[network]
+read_timeout_secs = 0
+"#;
+        let c: Config = toml::from_str(text).unwrap();
+        let err = c.validate("test.toml").unwrap_err();
+        assert!(
+            err.to_string().contains("read_timeout_secs"),
+            "must mention read_timeout_secs: {}",
+            err
+        );
     }
 
     fn mock_app() -> crate::domain::AppInfo {

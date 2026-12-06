@@ -181,6 +181,9 @@ impl RuStoreDownloader {
             .timeout(std::time::Duration::from_secs(
                 config.network.request_timeout_secs,
             ))
+            .read_timeout(std::time::Duration::from_secs(
+                config.network.read_timeout_secs,
+            ))
             .default_headers(headers)
             .build()
             .map_err(|e| {
