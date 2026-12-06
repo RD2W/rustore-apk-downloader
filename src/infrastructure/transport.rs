@@ -7,16 +7,16 @@ use super::RuStoreDownloader;
 /// Builds a sanitized temporary file path within `base` for `app`.
 ///
 /// `package_name` and `version_name` come from the API response and are
-/// untrusted, so each is sanitized via `crate::filenames::sanitize_component`
-/// before being joined to `base`. A process id + monotonic counter suffix keeps
+/// untrusted, so each is sanitized via `crate::filenames::SafeFileName` before
+/// being joined to `base`. A process id + monotonic counter suffix keeps
 /// concurrent runs from colliding.
 pub(super) fn temp_path(base: &std::path::Path, app: &AppInfo) -> std::path::PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(
         "{}-{}-{}-{}.tmp",
-        crate::filenames::sanitize_component(&app.package_name),
-        crate::filenames::sanitize_component(&app.version_name),
+        crate::filenames::SafeFileName::new(&app.package_name).as_str(),
+        crate::filenames::SafeFileName::new(&app.version_name).as_str(),
         std::process::id(),
         n
     );

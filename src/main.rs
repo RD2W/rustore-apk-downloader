@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
         cli::Action::Download { package, .. } => package.clone(),
     };
 
-    util::validate_package_name(&pkg)?;
+    domain::PackageName::parse(&pkg)?;
 
     let downloader = infrastructure::RuStoreDownloader::new(&config)?;
     let app_service = application::AppDownloadService::new(downloader);

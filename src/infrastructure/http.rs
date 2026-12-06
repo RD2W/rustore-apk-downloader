@@ -233,12 +233,12 @@ impl AppRepository for RuStoreDownloader {
 
         // Defense-in-depth: the API response is untrusted, so reject a package
         // name that could be used to build a path outside the download dir.
-        util::validate_package_name(&body.package_name)
+        let package_name = crate::domain::PackageName::parse(&body.package_name)
             .map_err(|e| DomainError::ApiError(e.to_string()))?;
 
         log::info!(
             "Successfully found app: {}, version: {}, company: {}",
-            body.package_name,
+            package_name.as_str(),
             body.version_name,
             util::sanitize_for_display(body.company_name.as_deref().unwrap_or("N/A"))
         );

@@ -13,16 +13,38 @@ pub(crate) fn placeholder_regex() -> &'static regex::Regex {
     RE.get_or_init(|| regex::Regex::new(r"\{([^{}]*)}").expect("static regex"))
 }
 
+/// A file name component that has been sanitized so it cannot contain path
+/// separators, `..`, control characters, or Windows-invalid characters.
+///
+/// Constructed only via [`SafeFileName::new`], which applies
+/// [`sanitize_component`]. This makes the sanitization explicit at the call
+/// site while the runtime containment checks (e.g. `ensure_within_base`) remain
+/// in place as defense-in-depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SafeFileName(String);
+
+impl SafeFileName {
+    /// Sanitizes an untrusted name component into a safe file-name suffix.
+    pub(crate) fn new(untrusted: &str) -> Self {
+        Self(sanitize_component(untrusted))
+    }
+
+    /// Returns the sanitized component as a string slice.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Renders the output APK file name from a template and app info.
 /// Substituted values are sanitized so the result cannot escape the
 /// download directory or contain characters invalid on Windows.
 pub fn render_file_name(template: &str, app: &crate::domain::AppInfo) -> String {
     let rendered = placeholder_regex()
         .replace_all(template, |caps: &regex::Captures<'_>| match &caps[1] {
-            "package" => sanitize_component(&app.package_name),
-            "version" => sanitize_component(&app.version_name),
+            "package" => SafeFileName::new(&app.package_name).as_str().to_string(),
+            "version" => SafeFileName::new(&app.version_name).as_str().to_string(),
             "version_code" => app.version_code.to_string(),
-            "app_name" => sanitize_component(&app.app_name),
+            "app_name" => SafeFileName::new(&app.app_name).as_str().to_string(),
             _ => caps[0].to_string(),
         })
         .into_owned();
@@ -207,6 +229,16 @@ mod tests {
             prop_assert!(!out.ends_with('.') && !out.ends_with(' '));
             prop_assert!(!out.chars().any(|c| c.is_control()));
         }
+    }
+
+    // ===== safe_file_name tests =====
+
+    #[test]
+    fn safe_file_name_has_no_separators() {
+        let s = SafeFileName::new("../../CON: evil");
+        assert!(
+            !s.as_str().contains('/') && !s.as_str().contains('\\') && !s.as_str().contains("..")
+        );
     }
 
     // ===== clean_windows_path tests =====

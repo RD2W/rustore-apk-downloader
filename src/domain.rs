@@ -69,6 +69,55 @@ pub enum DomainError {
     FileSystemError(String),
 }
 
+/// A validated Android application package name (e.g. `com.example.app`).
+///
+/// The grammar and danger-sequence checks previously living inline in
+/// `validate_package_name` are encoded here so that a `PackageName` value
+/// cannot be constructed from a malformed or path-traversing string. Runtime
+/// path containment checks like [`crate::infrastructure::RuStoreDownloader`]'s
+/// `ensure_within_base` remain in place as defense-in-depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageName(String);
+
+impl PackageName {
+    /// Validates `value` and returns a new `PackageName` if it matches the
+    /// allowed Java-package grammar and contains no dangerous sequences.
+    pub fn parse(value: &str) -> Result<Self, DomainError> {
+        use std::sync::LazyLock;
+        static PACKAGE_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$").unwrap()
+        });
+
+        if value.is_empty() {
+            return Err(DomainError::InvalidPackageName(
+                "Package name must be a non-empty string".to_string(),
+            ));
+        }
+
+        if !PACKAGE_REGEX.is_match(value) {
+            return Err(DomainError::InvalidPackageName(format!(
+                "Invalid package name format: {}",
+                value
+            )));
+        }
+
+        // Check for dangerous sequences
+        if value.contains("..") || value.contains('/') || value.contains('\\') {
+            return Err(DomainError::InvalidPackageName(format!(
+                "Package name contains invalid characters: {}",
+                value
+            )));
+        }
+
+        Ok(Self(value.to_string()))
+    }
+
+    /// Returns the underlying validated package name as a string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Interface for application repository (to be implemented by infrastructure layer)
 pub trait AppRepository {
     async fn get_app_info(&self, package_name: &str) -> Result<AppInfo, DomainError>;
@@ -82,6 +131,7 @@ pub trait AppRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn mock_app_info() -> AppInfo {
         AppInfo {
@@ -179,5 +229,104 @@ mod tests {
         let display = format!("{}", rating);
         assert!(display.contains("4.26"));
         assert!(display.contains("40474"));
+    }
+
+    // ===== PackageName tests =====
+
+    #[test]
+    fn package_name_parse_accepts_valid() {
+        assert_eq!(
+            PackageName::parse("com.example.app").unwrap().as_str(),
+            "com.example.app"
+        );
+    }
+
+    #[test]
+    fn package_name_parse_rejects_traversal() {
+        assert!(matches!(
+            PackageName::parse("../evil"),
+            Err(DomainError::InvalidPackageName(_))
+        ));
+    }
+
+    #[test]
+    fn test_valid_package_names() {
+        let valid_names = vec![
+            "com.example.app",
+            "org.my_company.my_application",
+            "com.test.v1.app",
+            "com.a.b.c.d",
+            "com.example123.app456",
+        ];
+
+        for name in valid_names {
+            assert!(
+                PackageName::parse(name).is_ok(),
+                "Expected '{}' to be valid",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn test_empty_package_name() {
+        let result = PackageName::parse("");
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            DomainError::InvalidPackageName(msg) => {
+                assert!(msg.contains("non-empty"));
+            }
+            other => panic!("Expected InvalidPackageName, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_invalid_package_names() {
+        let invalid_names = vec![
+            "123.com.example",
+            "com..example",
+            "com/example/app",
+            "com\\example\\app",
+            "com.example.app..test",
+            ".com.example",
+            "com.example.",
+        ];
+
+        for name in invalid_names {
+            assert!(
+                PackageName::parse(name).is_err(),
+                "Expected '{}' to be invalid",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn test_package_name_with_path_traversal() {
+        let result = PackageName::parse("com.example../app");
+        assert!(matches!(result, Err(DomainError::InvalidPackageName(_))));
+    }
+
+    #[test]
+    fn validate_package_name_rejects_unicode() {
+        // The allowed grammar is ASCII-only ([a-zA-Z_0-9.], no leading digit).
+        // A Cyrillic package segment must be rejected.
+        let result = PackageName::parse("com.пример.app");
+        match result {
+            Err(DomainError::InvalidPackageName(_)) => {}
+            other => panic!("expected InvalidPackageName, got: {:?}", other),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn validate_package_name_ok_implies_no_traversal(s in ".*") {
+            if let Ok(p) = PackageName::parse(&s) {
+                let s = p.as_str();
+                prop_assert!(!s.contains(".."));
+                prop_assert!(!s.contains('/'));
+                prop_assert!(!s.contains('\\'));
+            }
+        }
     }
 }
