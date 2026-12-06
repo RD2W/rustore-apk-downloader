@@ -419,20 +419,13 @@ impl AppArtifactSource for RuStoreDownloader {
         }
 
         // Calculate a SHA-256 fingerprint of the downloaded file for debug logging.
-        // `util::calculate_file_hash` still returns a `domain::DomainError`; map it
-        // into the repository FileSystem error at this boundary. The underlying
-        // io::Error is not surfaced by `util`, so no source is preserved here.
+        // `util::calculate_file_hash` returns a raw `io::Result`; classify any
+        // failure as a repository FileSystem error at this boundary, preserving
+        // the underlying io::Error as the `source`.
         let file_hash = util::calculate_file_hash(&temp_file_path)
             .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::FileSystemError(msg) => RepositoryError::FileSystem {
-                    message: msg,
-                    source: None,
-                },
-                other => RepositoryError::FileSystem {
-                    message: other.to_string(),
-                    source: None,
-                },
+            .map_err(|e| {
+                RepositoryError::file_system(format!("Cannot hash downloaded file: {e}"), e)
             })?;
         log::debug!("Downloaded file SHA-256 fingerprint: {}", file_hash);
 

@@ -1,20 +1,19 @@
-use crate::domain::DomainError;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
-/// Calculates SHA-256 hash of a file
-pub async fn calculate_file_hash(file_path: &str) -> Result<String, DomainError> {
-    let mut file = tokio::fs::File::open(file_path).await.map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for hashing: {}", e))
-    })?;
+/// Calculates SHA-256 hash of a file.
+///
+/// Returns a raw `std::io::Result` so the caller (the repository adapter)
+/// decides how to classify the operation (e.g. `RepositoryError::FileSystem`);
+/// this utility carries no domain or port error type of its own.
+pub async fn calculate_file_hash(file_path: &str) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(file_path).await?;
 
     let mut hasher = Sha256::new();
     let mut buffer = [0; 65536];
 
     loop {
-        let bytes_read = file.read(&mut buffer).await.map_err(|e| {
-            DomainError::FileSystemError(format!("Error reading file for hashing: {}", e))
-        })?;
+        let bytes_read = file.read(&mut buffer).await?;
 
         if bytes_read == 0 {
             break;
@@ -73,8 +72,8 @@ mod tests {
         let result = calculate_file_hash("/nonexistent/file.txt").await;
         assert!(result.is_err());
         match result.unwrap_err() {
-            DomainError::FileSystemError(_) => {}
-            other => panic!("Expected FileSystemError, got: {:?}", other),
+            e if e.kind() == std::io::ErrorKind::NotFound => {}
+            other => panic!("Expected a NotFound error, got: {:?}", other),
         }
     }
 

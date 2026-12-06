@@ -44,29 +44,20 @@ impl fmt::Display for AppInfo {
     }
 }
 
-/// Error types for the domain layer
+/// Error types for the domain layer.
+///
+/// This enum is deliberately narrowed to *domain rules only*: invariants the
+/// domain can validate or decide for itself. The legacy transport/storage
+/// categories (network, RuStore HTTP API, artifact download, validation,
+/// file-system I/O) live in [`crate::application::RepositoryError`]; path
+/// traversal and other validation failures surface consistently as
+/// [`crate::application::RepositoryError::Validation`]. The business rule
+/// "download unavailable (loaded from an external source)" is expressed at the
+/// port boundary as [`crate::application::RepositoryError::Unavailable`].
 #[derive(Debug, thiserror::Error)]
 pub enum DomainError {
     #[error("Invalid package name: {0}")]
     InvalidPackageName(String),
-
-    #[error("Network error: {0}")]
-    NetworkError(String),
-
-    #[error("API error: {0}")]
-    ApiError(String),
-
-    #[error("Download error: {0}")]
-    DownloadError(String),
-
-    #[error("Download unavailable: {0}")]
-    DownloadUnavailable(String),
-
-    #[error("Validation error: {0}")]
-    ValidationError(String),
-
-    #[error("File system error: {0}")]
-    FileSystemError(String),
 }
 
 /// A validated Android application package name (e.g. `com.example.app`).
@@ -164,33 +155,6 @@ mod tests {
             format!("{}", DomainError::InvalidPackageName("test".to_string())),
             "Invalid package name: test"
         );
-        assert_eq!(
-            format!("{}", DomainError::NetworkError("timeout".to_string())),
-            "Network error: timeout"
-        );
-        assert_eq!(
-            format!("{}", DomainError::ApiError("404".to_string())),
-            "API error: 404"
-        );
-        assert_eq!(
-            format!("{}", DomainError::DownloadError("interrupted".to_string())),
-            "Download error: interrupted"
-        );
-        assert_eq!(
-            format!(
-                "{}",
-                DomainError::DownloadUnavailable("external".to_string())
-            ),
-            "Download unavailable: external"
-        );
-        assert_eq!(
-            format!("{}", DomainError::ValidationError("corrupt".to_string())),
-            "Validation error: corrupt"
-        );
-        assert_eq!(
-            format!("{}", DomainError::FileSystemError("no space".to_string())),
-            "File system error: no space"
-        );
     }
 
     #[test]
@@ -266,7 +230,6 @@ mod tests {
             DomainError::InvalidPackageName(msg) => {
                 assert!(msg.contains("non-empty"));
             }
-            other => panic!("Expected InvalidPackageName, got: {:?}", other),
         }
     }
 
@@ -302,10 +265,7 @@ mod tests {
         // The allowed grammar is ASCII-only ([a-zA-Z_0-9.], no leading digit).
         // A Cyrillic package segment must be rejected.
         let result = PackageName::parse("com.пример.app");
-        match result {
-            Err(DomainError::InvalidPackageName(_)) => {}
-            other => panic!("expected InvalidPackageName, got: {:?}", other),
-        }
+        assert!(matches!(result, Err(DomainError::InvalidPackageName(_))));
     }
 
     proptest! {

@@ -137,13 +137,10 @@ impl RuStoreDownloader {
         };
 
         if bad || file.parent() != Some(base) {
-            return Err(RepositoryError::FileSystem {
-                message: format!(
-                    "File path '{}' is outside the download directory",
-                    file_path
-                ),
-                source: None,
-            });
+            return Err(RepositoryError::Validation(format!(
+                "File path '{}' is outside the download directory",
+                file_path
+            )));
         }
         Ok(())
     }

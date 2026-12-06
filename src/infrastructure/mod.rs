@@ -69,10 +69,10 @@ impl RuStoreDownloader {
             || normalized.ends_with("\\..");
 
         if has_traversal {
-            return Err(RepositoryError::FileSystem {
-                message: format!("Path traversal detected: {}", path),
-                source: None,
-            });
+            return Err(RepositoryError::Validation(format!(
+                "Path traversal detected: {}",
+                path
+            )));
         }
 
         log::info!("Sanitized path: {}", normalized);
@@ -395,7 +395,7 @@ mod tests {
         let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
         assert!(matches!(
             downloader.sanitize_path("/tmp/out/../evil"),
-            Err(RepositoryError::FileSystem { .. })
+            Err(RepositoryError::Validation(_))
         ));
         assert!(downloader.sanitize_path("/tmp/out/plain").is_ok());
     }
