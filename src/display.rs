@@ -1,4 +1,5 @@
 use crate::domain;
+use crate::util;
 
 pub fn print_help(program_name: &str) {
     println!("RuStore APK Downloader");
@@ -34,11 +35,12 @@ pub fn print_help(program_name: &str) {
 
 pub fn print_app_info(info: &domain::AppInfo) {
     println!("=== Application Information ===");
-    println!("Name:      {}", info.app_name);
+    println!("Name:      {}", util::sanitize_for_display(&info.app_name));
     println!("Package:   {}", info.package_name);
     println!(
         "Version:   {} (code: {})",
-        info.version_name, info.version_code
+        util::sanitize_for_display(&info.version_name),
+        info.version_code
     );
     println!(
         "Size:      {} ({:.2} MB)",
@@ -49,7 +51,7 @@ pub fn print_app_info(info: &domain::AppInfo) {
         println!("Rating:    {}", rating);
     }
     if let Some(ref age) = info.age_restriction {
-        println!("Age:       {}", age);
+        println!("Age:       {}", util::sanitize_for_display(age));
     }
     println!("Min SDK:   {}", info.min_sdk_version);
     println!("Target SDK: {}", info.target_sdk_version);
@@ -57,19 +59,23 @@ pub fn print_app_info(info: &domain::AppInfo) {
         println!("Max SDK:   {}", info.max_sdk_version);
     }
     if let Some(ref updated) = info.app_ver_updated_at {
-        let date = updated.split('T').next().unwrap_or(updated);
+        let updated = util::sanitize_for_display(updated);
+        let date = updated.split('T').next().unwrap_or(&updated);
         println!("Updated:   {}", date);
     }
     if let Some(ref sig) = info.signature {
-        println!("Signature: {}", sig);
+        println!("Signature: {}", util::sanitize_for_display(sig));
     }
     if info.integration_type != "rustore" {
-        println!("Source:    {}", info.integration_type);
+        println!(
+            "Source:    {}",
+            util::sanitize_for_display(&info.integration_type)
+        );
     }
     if let Some(ref whats_new) = info.whats_new {
         println!("———————————————");
         println!("What's new:");
-        println!("{}", whats_new);
+        println!("{}", util::sanitize_for_display(whats_new));
     }
     println!("———————————————");
 }

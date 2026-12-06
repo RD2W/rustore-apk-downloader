@@ -142,6 +142,15 @@ pub fn validate_package_name(package_name: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// Removes terminal control characters (e.g. ANSI escape sequences) from an
+/// untrusted string before it is printed to the terminal. Keeps `\n` and `\t`.
+pub(crate) fn sanitize_for_display(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect()
+}
+
 /// Cleans up a Windows path by removing the \\?\ prefix if present
 /// This is used to return user-friendly paths on Windows
 pub fn clean_windows_path(path: &str) -> String {
@@ -423,5 +432,17 @@ mod tests {
     fn test_validate_zip_file_nonexistent() {
         let result = validate_zip_file("/nonexistent/file.zip");
         assert!(result.is_err());
+    }
+
+    // ===== sanitize_for_display tests =====
+
+    #[test]
+    fn sanitize_for_display_strips_control_chars() {
+        assert_eq!(sanitize_for_display("a\x1b[31mred\x07b"), "a[31mredb");
+        assert_eq!(
+            sanitize_for_display("line1\nline2\ttab"),
+            "line1\nline2\ttab"
+        );
+        assert_eq!(sanitize_for_display("ok"), "ok");
     }
 }

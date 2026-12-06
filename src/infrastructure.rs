@@ -404,7 +404,7 @@ impl AppRepository for RuStoreDownloader {
             "Successfully found app: {}, version: {}, company: {}",
             body.package_name,
             body.version_name,
-            body.company_name.as_deref().unwrap_or("N/A")
+            util::sanitize_for_display(body.company_name.as_deref().unwrap_or("N/A"))
         );
 
         let download_url = match self.fetch_download_link(body.app_id).await {
