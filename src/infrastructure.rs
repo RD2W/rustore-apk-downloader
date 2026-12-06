@@ -83,7 +83,6 @@ struct DownloadLinkResponse {
 #[serde(rename_all = "camelCase")]
 struct DownloadUrl {
     url: String,
-    #[allow(dead_code)]
     size: u64,
 }
 
@@ -280,7 +279,7 @@ impl RuStoreDownloader {
 }
 
 impl RuStoreDownloader {
-    async fn fetch_download_link(&self, app_id: i64) -> Result<String, DomainError> {
+    async fn fetch_download_link(&self, app_id: i64) -> Result<(String, u64), DomainError> {
         let mobile_services = if self.device_config.mobile_services.is_empty() {
             serde_json::Value::Null
         } else {
@@ -329,7 +328,7 @@ impl RuStoreDownloader {
 
         dl.download_urls
             .first()
-            .map(|du| du.url.clone())
+            .map(|du| (du.url.clone(), du.size))
             .ok_or_else(|| {
                 DomainError::DownloadUnavailable(
                     "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
@@ -380,7 +379,7 @@ impl AppRepository for RuStoreDownloader {
         );
 
         let download_url = match self.fetch_download_link(body.app_id).await {
-            Ok(url) => {
+            Ok((url, _)) => {
                 log::info!("Got download link for {}", body.package_name);
                 Some(url)
             }
@@ -469,13 +468,7 @@ impl AppRepository for RuStoreDownloader {
 
         log::info!("Temporary file path: {}", temp_file_path);
 
-        let download_url = match &app_info.download_url {
-            Some(url) => url.clone(),
-            None => {
-                log::info!("No download URL cached, fetching from API...");
-                self.fetch_download_link(app_info.app_id).await?
-            }
-        };
+        let (download_url, expected_size) = self.fetch_download_link(app_info.app_id).await?;
 
         // Download the file
         log::info!("Downloading from: {}", download_url);
@@ -513,11 +506,13 @@ impl AppRepository for RuStoreDownloader {
         let mut temp_guard = TempFileGuard::new(temp_file_path.clone());
 
         let mut stream = response.bytes_stream();
+        let mut downloaded: u64 = 0;
         log::info!("Starting to stream download data to file");
         while let Some(chunk_result) = stream.next().await {
             let chunk = chunk_result.map_err(|e| {
                 DomainError::DownloadError(format!("Error reading download stream: {}", e))
             })?;
+            downloaded += chunk.len() as u64;
             file.write_all(&chunk).await.map_err(|e| {
                 log::error!("Error writing to file '{}': {}", temp_file_path, e);
                 DomainError::FileSystemError(format!("Error writing to file: {}", e))
@@ -531,23 +526,11 @@ impl AppRepository for RuStoreDownloader {
 
         log::info!("File was downloaded from RuStore to {}", temp_file_path);
 
-        // Check file size
-        let downloaded_size = fs::metadata(&temp_file_path)
-            .await
-            .map_err(|e| {
-                DomainError::FileSystemError(format!(
-                    "Cannot access downloaded file metadata: {}",
-                    e
-                ))
-            })?
-            .len();
-
-        if app_info.file_size > 0 && downloaded_size != app_info.file_size {
-            log::warn!(
-                "File size mismatch: expected {}, got {}",
-                app_info.file_size,
-                downloaded_size
-            );
+        if expected_size > 0 && downloaded != expected_size {
+            return Err(DomainError::DownloadError(format!(
+                "Downloaded size {} does not match expected {}",
+                downloaded, expected_size
+            )));
         }
 
         // Calculate file hash for integrity check
@@ -1129,7 +1112,7 @@ mod tests {
             if request.starts_with("GET /applicationData/overallInfo") {
                 Some((200, overall_info_json("ru.example.app", "1.0.0")))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((200, download_link_json("https://example.com/app.apk")))
+                Some((200, download_link_json("https://example.com/app.apk", 7)))
             } else {
                 None
             }
@@ -1242,10 +1225,11 @@ mod tests {
         .into_bytes()
     }
 
-    /// Builds a `download-link` JSON response body pointing at `url`.
-    fn download_link_json(url: &str) -> Vec<u8> {
+    /// Builds a `download-link` JSON response body pointing at `url` and
+    /// advertising `size` bytes.
+    fn download_link_json(url: &str, size: u64) -> Vec<u8> {
         serde_json::json!({
-            "downloadUrls": [{ "url": url, "size": 7 }]
+            "downloadUrls": [{ "url": url, "size": size }]
         })
         .to_string()
         .into_bytes()
@@ -1273,7 +1257,10 @@ mod tests {
                 Some((200, overall_info_json("../escape", "1.0.0")))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
                 let base = handler_cell.lock().unwrap().clone().unwrap();
-                Some((200, download_link_json(&format!("{}/file", base))))
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), apk.len() as u64),
+                ))
             } else if request.starts_with("GET /file") {
                 Some((200, apk.clone()))
             } else {
@@ -1326,7 +1313,10 @@ mod tests {
                 Some((200, overall_info_json("ru.example.app", "1.0.0")))
             } else if request.starts_with("POST /v3/showcase/apps/download-link") {
                 let base = handler_cell.lock().unwrap().clone().unwrap();
-                Some((200, download_link_json(&format!("{}/file", base))))
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), apk.len() as u64),
+                ))
             } else if request.starts_with("GET /file") {
                 Some((200, apk.clone()))
             } else {
@@ -1387,6 +1377,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_fails_on_size_mismatch() {
+        // /file serves 100 bytes while the download-link response advertises
+        // size 200. download_app must reject the mismatch with DownloadError
+        // and the temp guard must remove the partially downloaded file.
+        let body = vec![0x61u8; 100];
+
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((200, download_link_json(&format!("{}/file", base), 200)))
+            } else if request.starts_with("GET /file") {
+                Some((200, body.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-size-mismatch");
+        let download_dir = parent.join("download");
+
+        let info = test_app_info("ru.example.app", "1.0.0");
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+
+        assert!(
+            result.is_err(),
+            "size mismatch must be rejected: {:?}",
+            result
+        );
+        match result.unwrap_err() {
+            DomainError::DownloadError(msg) => {
+                assert_eq!(msg, "Downloaded size 100 does not match expected 200");
+            }
+            other => panic!("expected DownloadError, got: {:?}", other),
+        }
+
+        // The temp guard must have removed the partially downloaded file.
+        let entries: Vec<_> = std::fs::read_dir(&download_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "temp file must be removed on mismatch, got {:?}",
+            entries
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
     async fn apk_with_nested_apk_is_not_extracted() {
         // A valid APK (AndroidManifest.xml + classes.dex) that additionally
         // embeds assets/payload.apk must be finalized as-is: the nested
@@ -1394,24 +1445,32 @@ mod tests {
         let apk =
             make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex", "assets/payload.apk"]);
 
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
         let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /file") {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), apk.len() as u64),
+                ))
+            } else if request.starts_with("GET /file") {
                 Some((200, apk.clone()))
             } else {
                 None
             }
         })
         .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
 
         let mut config = crate::config::Config::default();
-        config.api.base_url = base_url.clone();
+        config.api.base_url = base_url;
         let downloader = RuStoreDownloader::new(&config).unwrap();
 
         let parent = uniq_temp_dir("rustore-nested-apk");
         let download_dir = parent.join("download");
 
-        let mut info = test_app_info("ru.example.app", "1.0.0");
-        info.download_url = Some(format!("{}/file", base_url));
+        let info = test_app_info("ru.example.app", "1.0.0");
 
         let result = downloader
             .download_app(&info, download_dir.to_str().unwrap())
@@ -1464,24 +1523,32 @@ mod tests {
         // rejected rather than silently picking one.
         let container = make_container_zip_bytes(&["app1.apk", "app2.apk"]);
 
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
         let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /file") {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), container.len() as u64),
+                ))
+            } else if request.starts_with("GET /file") {
                 Some((200, container.clone()))
             } else {
                 None
             }
         })
         .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
 
         let mut config = crate::config::Config::default();
-        config.api.base_url = base_url.clone();
+        config.api.base_url = base_url;
         let downloader = RuStoreDownloader::new(&config).unwrap();
 
         let parent = uniq_temp_dir("rustore-two-apks");
         let download_dir = parent.join("download");
 
-        let mut info = test_app_info("ru.example.app", "1.0.0");
-        info.download_url = Some(format!("{}/file", base_url));
+        let info = test_app_info("ru.example.app", "1.0.0");
 
         let result = downloader
             .download_app(&info, download_dir.to_str().unwrap())
