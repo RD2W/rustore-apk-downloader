@@ -166,16 +166,6 @@ pub(crate) fn sanitize_for_display(value: &str) -> String {
         .collect()
 }
 
-/// Cleans up a Windows path by removing the \\?\ prefix if present
-/// This is used to return user-friendly paths on Windows
-pub fn clean_windows_path(path: &str) -> String {
-    if path.starts_with(r"\\?\") {
-        path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
-    } else {
-        path.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,21 +266,6 @@ mod tests {
                 prop_assert!(!s.contains('\\'));
             }
         }
-    }
-
-    // ===== clean_windows_path tests =====
-
-    #[test]
-    fn test_clean_windows_path_without_prefix() {
-        let path = "C:\\Users\\test\\Downloads";
-        assert_eq!(clean_windows_path(path), path.to_string());
-    }
-
-    #[test]
-    fn test_clean_windows_path_with_prefix() {
-        let path = r"\\?\C:\Users\test\Downloads";
-        let expected = "C:\\Users\\test\\Downloads";
-        assert_eq!(clean_windows_path(path), expected);
     }
 
     // ===== is_zip_file tests =====

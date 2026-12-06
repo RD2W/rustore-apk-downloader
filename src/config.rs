@@ -128,13 +128,6 @@ impl Default for LogConfig {
 
 const ALLOWED_PLACEHOLDERS: [&str; 4] = ["package", "version", "version_code", "app_name"];
 
-/// Windows-reserved device names that cannot be used as file-base names.
-/// Matched case-insensitively against the stem (part before the first dot).
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
 impl Config {
     /// Loads config with lookup order:
     /// 1. explicit --config path (must exist)
@@ -293,16 +286,11 @@ impl Config {
     }
 }
 
-fn placeholder_regex() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"\{([^{}]*)}").expect("static regex"))
-}
-
 /// Checks that a file name template contains only known placeholders and is a
 /// plain file name: no path separators, no parent-directory traversal, no
 /// absolute path, and no Windows-reserved base name.
 pub fn validate_template(template: &str) -> Result<(), ConfigError> {
-    let re = placeholder_regex();
+    let re = crate::filenames::placeholder_regex();
     for cap in re.captures_iter(template) {
         let name = &cap[1];
         if !ALLOWED_PLACEHOLDERS.contains(&name) {
@@ -354,7 +342,7 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
         .next()
         .unwrap_or("")
         .to_ascii_uppercase();
-    if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
+    if crate::filenames::WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
         return Err(ConfigError::ValidationError(
             "download.file_name_template".to_string(),
             "file name template uses a Windows-reserved name".to_string(),
@@ -364,64 +352,9 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Renders the output APK file name from a template and app info.
-/// Substituted values are sanitized so the result cannot escape the
-/// download directory or contain characters invalid on Windows.
-pub fn render_file_name(template: &str, app: &crate::domain::AppInfo) -> String {
-    let rendered = placeholder_regex()
-        .replace_all(template, |caps: &regex::Captures<'_>| match &caps[1] {
-            "package" => sanitize_component(&app.package_name),
-            "version" => sanitize_component(&app.version_name),
-            "version_code" => app.version_code.to_string(),
-            "app_name" => sanitize_component(&app.app_name),
-            _ => caps[0].to_string(),
-        })
-        .into_owned();
-
-    if rendered.to_lowercase().ends_with(".apk") {
-        rendered
-    } else {
-        format!("{}.apk", rendered)
-    }
-}
-
-pub(crate) fn sanitize_component(value: &str) -> String {
-    let mut result: String = value
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '"' | '*' | '?' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-
-    while result.contains("..") {
-        result = result.replace("..", "_");
-    }
-
-    // Windows forbids file names that end in a dot or space; collapse any
-    // trailing run of them into a single underscore.
-    if result.ends_with('.') || result.ends_with(' ') {
-        let trimmed_len = result.trim_end_matches(['.', ' ']).len();
-        result.truncate(trimmed_len);
-        result.push('_');
-    }
-
-    // Windows treats certain names (e.g. CON, NUL, COM1) as device files; if
-    // the stem (part before the first dot) is one of them, prefix an
-    // underscore so the name becomes a harmless regular file.
-    let stem_upper = result.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
-        result.insert(0, '_');
-    }
-
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn write_temp_config(name: &str, content: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(name);
@@ -723,28 +656,6 @@ read_timeout_secs = 0
         );
     }
 
-    fn mock_app() -> crate::domain::AppInfo {
-        crate::domain::AppInfo {
-            app_id: 42,
-            app_name: "My App: The/Best?".to_string(),
-            package_name: "com.example.app".to_string(),
-            version_name: "1.2.3".to_string(),
-            version_code: 42,
-            short_description: String::new(),
-            file_size: 0,
-            min_sdk_version: 0,
-            max_sdk_version: 0,
-            target_sdk_version: 0,
-            icon_url: String::new(),
-            integration_type: "rustore".to_string(),
-            rating: None,
-            whats_new: None,
-            age_restriction: None,
-            app_ver_updated_at: None,
-            signature: None,
-        }
-    }
-
     #[test]
     fn test_validate_template_accepts_known_placeholders() {
         assert!(validate_template("{package}-{version}-{version_code}-{app_name}.apk").is_ok());
@@ -822,104 +733,5 @@ read_timeout_secs = 0
     #[test]
     fn accepts_plain_placeholders() {
         assert!(validate_template("{package}-{version}.apk").is_ok());
-    }
-
-    #[test]
-    fn test_render_file_name_substitutes_all_placeholders() {
-        let name = render_file_name("{package}_{version}_{version_code}.apk", &mock_app());
-        assert_eq!(name, "com.example.app_1.2.3_42.apk");
-    }
-
-    #[test]
-    fn test_render_file_name_appends_apk_extension() {
-        let name = render_file_name("{package}", &mock_app());
-        assert_eq!(name, "com.example.app.apk");
-    }
-
-    #[test]
-    fn render_file_name_does_not_resubstitute_placeholders() {
-        let mut app = mock_app();
-        app.version_name = "{app_name}".to_string();
-        app.app_name = "RealName".to_string();
-        assert_eq!(render_file_name("{version}.apk", &app), "{app_name}.apk");
-    }
-
-    #[test]
-    fn test_render_file_name_sanitizes_dangerous_characters() {
-        let name = render_file_name("{app_name}.apk", &mock_app());
-        assert!(!name.contains('/'), "slash must be sanitized: {}", name);
-        assert!(!name.contains(':'), "colon must be sanitized: {}", name);
-        assert!(
-            !name.contains('?'),
-            "question mark must be sanitized: {}",
-            name
-        );
-    }
-
-    #[test]
-    fn test_render_file_name_neutralizes_path_traversal() {
-        let mut app = mock_app();
-        app.version_name = "../../etc/passwd".to_string();
-        let name = render_file_name("{package}-{version}.apk", &app);
-        assert!(!name.contains(".."), "dot-dot must be removed: {}", name);
-        assert!(!name.contains('/'), "slash must be removed: {}", name);
-    }
-
-    #[test]
-    fn test_sanitize_component_replaces_trailing_dot_and_space() {
-        assert_eq!(sanitize_component("com.example."), "com.example_");
-        assert_eq!(sanitize_component("app "), "app_");
-        assert_eq!(sanitize_component("app.  "), "app_");
-    }
-
-    #[test]
-    fn sanitize_component_prefixes_windows_reserved_names() {
-        assert_eq!(sanitize_component("CON"), "_CON");
-        assert_eq!(sanitize_component("con"), "_con");
-        assert_eq!(sanitize_component("com1.txt"), "_com1.txt");
-        assert_eq!(sanitize_component("console"), "console"); // not reserved
-    }
-
-    proptest! {
-        #[test]
-        fn sanitize_component_never_emits_forbidden_chars(s in ".*") {
-            let out = sanitize_component(&s);
-            prop_assert!(!out.contains(['/', '\\', ':', '"', '*', '?', '<', '>', '|']));
-            prop_assert!(!out.contains(".."));
-            prop_assert!(!out.ends_with('.') && !out.ends_with(' '));
-            prop_assert!(!out.chars().any(|c| c.is_control()));
-        }
-
-        #[test]
-        fn render_file_name_stays_safe_and_apk_suffixed(
-            package in ".*",
-            version in ".*",
-            app_name in ".*",
-            version_code in any::<i64>(),
-        ) {
-            let app = crate::domain::AppInfo {
-                app_id: 0,
-                app_name,
-                package_name: package,
-                version_name: version,
-                version_code,
-                short_description: String::new(),
-                file_size: 0,
-                min_sdk_version: 0,
-                max_sdk_version: 0,
-                target_sdk_version: 0,
-                icon_url: String::new(),
-                integration_type: String::new(),
-                rating: None,
-                whats_new: None,
-                age_restriction: None,
-                app_ver_updated_at: None,
-                signature: None,
-            };
-            let out = render_file_name("{package}-{version}-{app_name}.apk", &app);
-            prop_assert!(!out.contains(['/', '\\']));
-            prop_assert!(!out.contains(".."));
-            prop_assert!(out.to_lowercase().ends_with(".apk"));
-        }
     }
 }

@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod display;
 mod domain;
+mod filenames;
 mod infrastructure;
 mod util;
 

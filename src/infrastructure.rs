@@ -139,16 +139,16 @@ const DOWNLOAD_LINK_PATH: &str = "/v3/showcase/apps/download-link";
 /// Builds a sanitized temporary file path within `base` for `app`.
 ///
 /// `package_name` and `version_name` come from the API response and are
-/// untrusted, so each is sanitized via `config::sanitize_component` before
-/// being joined to `base`. A process id + monotonic counter suffix keeps
+/// untrusted, so each is sanitized via `crate::filenames::sanitize_component`
+/// before being joined to `base`. A process id + monotonic counter suffix keeps
 /// concurrent runs from colliding.
 fn temp_path(base: &std::path::Path, app: &AppInfo) -> std::path::PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let name = format!(
         "{}-{}-{}-{}.tmp",
-        crate::config::sanitize_component(&app.package_name),
-        crate::config::sanitize_component(&app.version_name),
+        crate::filenames::sanitize_component(&app.package_name),
+        crate::filenames::sanitize_component(&app.version_name),
         std::process::id(),
         n
     );
@@ -340,7 +340,7 @@ impl RuStoreDownloader {
         temp_guard: &mut TempFileGuard,
     ) -> Result<String, DomainError> {
         let final_file_path = std::path::Path::new(sanitized_download_path)
-            .join(crate::config::render_file_name(
+            .join(crate::filenames::render_file_name(
                 &self.file_name_template,
                 app_info,
             ))
@@ -383,7 +383,7 @@ impl RuStoreDownloader {
         temp_guard.consume();
         log::info!("File renamed to {}", final_file_path);
 
-        Ok(util::clean_windows_path(&final_file_path))
+        Ok(crate::filenames::clean_windows_path(&final_file_path))
     }
 }
 
@@ -1609,7 +1609,7 @@ mod tests {
 
         // Pre-create the final file with stale content before re-downloading.
         let final_name =
-            crate::config::render_file_name(&config.download.file_name_template, &info);
+            crate::filenames::render_file_name(&config.download.file_name_template, &info);
         let final_path = download_dir.join(&final_name);
         std::fs::create_dir_all(&download_dir).unwrap();
         std::fs::write(&final_path, b"old").unwrap();
