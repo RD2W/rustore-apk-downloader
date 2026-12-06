@@ -343,15 +343,36 @@ impl RuStoreDownloader {
 
         self.ensure_within_base(&final_file_path, sanitized_download_path)?;
 
-        std::fs::rename(temp_file_path, &final_file_path).map_err(|e| {
-            log::error!(
-                "Cannot rename temporary file from '{}' to '{}': {}",
-                temp_file_path,
-                final_file_path,
-                e
-            );
-            DomainError::FileSystemError(format!("Cannot rename temporary file: {}", e))
-        })?;
+        match std::fs::rename(temp_file_path, &final_file_path) {
+            Ok(()) => {}
+            Err(first_err) => {
+                if std::path::Path::new(&final_file_path).exists() {
+                    // The destination already exists. On Unix `rename` would have
+                    // overwritten it atomically, but on Windows it fails instead, so
+                    // remove the existing file and retry.
+                    std::fs::remove_file(&final_file_path).map_err(|e| {
+                        DomainError::FileSystemError(format!("Cannot replace existing file: {e}"))
+                    })?;
+                    std::fs::rename(temp_file_path, &final_file_path).map_err(|e| {
+                        log::error!(
+                            "Cannot rename temporary file to '{}': {}",
+                            final_file_path,
+                            e
+                        );
+                        DomainError::FileSystemError(format!("Cannot rename temporary file: {e}"))
+                    })?;
+                } else {
+                    log::error!(
+                        "Cannot rename temporary file to '{}': {}",
+                        final_file_path,
+                        first_err
+                    );
+                    return Err(DomainError::FileSystemError(format!(
+                        "Cannot rename temporary file: {first_err}"
+                    )));
+                }
+            }
+        }
 
         temp_guard.consume();
         log::info!("File renamed to {}", final_file_path);
@@ -751,13 +772,14 @@ impl AppRepository for RuStoreDownloader {
                 &mut extract_guard,
             )?;
 
-            // Remove temporary ZIP file
-            std::fs::remove_file(&temp_file_path).map_err(|e| {
-                DomainError::FileSystemError(format!("Cannot remove temporary ZIP file: {}", e))
-            })?;
-
-            temp_guard.consume();
-            log::info!("Temporary ZIP archive {} removed", temp_file_path);
+            // Remove temporary ZIP file (non-fatal: the download already
+            // succeeded, so a cleanup failure only warrants a warning).
+            if let Err(e) = std::fs::remove_file(&temp_file_path) {
+                log::warn!("Failed to remove temporary ZIP '{}': {}", temp_file_path, e);
+            } else {
+                temp_guard.consume();
+                log::info!("Temporary ZIP archive {} removed", temp_file_path);
+            }
 
             Ok(final_path)
         } else {
@@ -1525,6 +1547,60 @@ mod tests {
             parent_entries,
             vec![std::ffi::OsString::from("download")],
             "parent must contain only the download dir"
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    /// Contract test for overwrite-on-rename semantics.
+    ///
+    /// R1 (controller ruling): a genuine RED is NOT achievable on Linux for
+    /// the overwrite path — Unix `std::fs::rename` already overwrites the
+    /// destination atomically, and the Windows failure mode (rename fails
+    /// when the destination exists) cannot run in CI. This test therefore
+    /// fixes the overwrite contract: when the final file already exists, a
+    /// re-download of the same APK must still succeed, and the existing
+    /// `b"old"` content must be replaced by a valid APK.
+    #[tokio::test]
+    async fn download_overwrites_existing_apk() {
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let base_url =
+            spawn_download_flow_server(Some(overall_info_json("ru.example.app", "1.0.0")), apk)
+                .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-overwrite");
+        let download_dir = parent.join("download");
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+
+        // Pre-create the final file with stale content before re-downloading.
+        let final_name =
+            crate::config::render_file_name(&config.download.file_name_template, &info);
+        let final_path = download_dir.join(&final_name);
+        std::fs::create_dir_all(&download_dir).unwrap();
+        std::fs::write(&final_path, b"old").unwrap();
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(
+            result.is_ok(),
+            "re-download should overwrite existing APK: {:?}",
+            result
+        );
+
+        let new_content = std::fs::read(&final_path).unwrap();
+        assert_ne!(
+            new_content, b"old",
+            "existing file content must be replaced by the downloaded APK"
+        );
+        assert!(
+            util::is_valid_apk_file(final_path.to_str().unwrap()).unwrap(),
+            "the overwritten file must be a valid APK"
         );
 
         std::fs::remove_dir_all(&parent).unwrap();
