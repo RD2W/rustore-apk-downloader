@@ -106,7 +106,7 @@ impl Default for DeviceConfig {
             supported_locales: vec!["ru".to_string()],
             screen_density: 480,
             sdk_version: 33,
-            without_splits: false,
+            without_splits: true,
             mobile_services: vec!["GMS".to_string()],
         }
     }
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(c.device.supported_locales, vec!["ru"]);
         assert_eq!(c.device.screen_density, 480);
         assert_eq!(c.device.sdk_version, 33);
-        assert!(!c.device.without_splits);
+        assert!(c.device.without_splits);
         assert_eq!(c.device.mobile_services, vec!["GMS"]);
         assert_eq!(c.log.level, "error");
     }
@@ -741,7 +741,6 @@ read_timeout_secs = 0
             max_sdk_version: 0,
             target_sdk_version: 0,
             icon_url: String::new(),
-            download_url: None,
             integration_type: "rustore".to_string(),
             rating: None,
             whats_new: None,

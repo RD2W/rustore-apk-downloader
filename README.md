@@ -97,8 +97,8 @@ supported_locales = ["ru"]
 screen_density = 480
 # Android SDK level (21+)
 sdk_version = 33
-# Request a unified APK without split bundles
-without_splits = false
+# Request a unified APK without split bundles (default: true)
+without_splits = true
 # Mobile services: GMS (Google), HMS (Huawei). Empty = none
 mobile_services = ["GMS"]
 
@@ -122,15 +122,12 @@ rustore_apk_downloader -j ru.yandex.yandexmaps | jq '"\(.file_size) bytes ≈ \(
 # Check if a specific package exists
 rustore_apk_downloader -j ru.yandex.yandexmaps > /dev/null && echo "exists"
 
-# Check if an app is downloadable (external apps have null download_url)
-url=$(rustore_apk_downloader -j ru.yandex.yandexmaps | jq -r '.download_url // "external"')
-echo "Download URL: $url"
+# Detect external-source apps (integration_type != "rustore"). Note: --json-info
+# no longer includes download_url; it is fetched lazily, only during a download.
+rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type}'
 
 # Get app_id for custom API use
 rustore_apk_downloader -j ru.yandex.yandexmaps | jq '.app_id'
-
-# Detect external-source apps (integration_type != "rustore")
-rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type, dl: .download_url}'
 
 # Save metadata and download separately
 rustore_apk_downloader -j ru.yandex.yandexmaps > meta.json

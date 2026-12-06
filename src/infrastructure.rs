@@ -481,21 +481,6 @@ impl AppRepository for RuStoreDownloader {
             util::sanitize_for_display(body.company_name.as_deref().unwrap_or("N/A"))
         );
 
-        let download_url = match self.fetch_download_link(body.app_id).await {
-            Ok((url, _)) => {
-                log::info!("Got download link for {}", body.package_name);
-                Some(url)
-            }
-            Err(DomainError::DownloadUnavailable(_)) => {
-                log::warn!(
-                    "No download link for {}: app may be served from an external source",
-                    body.package_name
-                );
-                None
-            }
-            Err(e) => return Err(e),
-        };
-
         let integration_type = body
             .aggregator_info
             .as_ref()
@@ -519,7 +504,6 @@ impl AppRepository for RuStoreDownloader {
             max_sdk_version: body.max_sdk_version,
             target_sdk_version: body.target_sdk_version,
             icon_url: body.icon_url,
-            download_url,
             integration_type,
             rating: body.rating.map(|r| crate::domain::Rating {
                 average: r.average.unwrap_or_default(),
@@ -1194,86 +1178,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_app_info_keeps_none_for_external_app() {
-        // An empty downloadUrls array means the app is served from an external
-        // source: get_app_info must still succeed, with download_url == None.
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /applicationData/overallInfo") {
-                Some((200, overall_info_json("ru.example.app", "1.0.0")))
-            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((200, empty_download_link_json()))
-            } else {
-                None
-            }
-        })
-        .await;
-
-        let mut config = crate::config::Config::default();
-        config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
-
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        assert_eq!(info.download_url, None);
-    }
-
-    #[tokio::test]
-    async fn get_app_info_propagates_download_link_failure() {
-        // A genuine download-link failure (HTTP 500) must surface as an error,
-        // not be silently swallowed into download_url == None.
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /applicationData/overallInfo") {
-                Some((200, overall_info_json("ru.example.app", "1.0.0")))
-            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((500, Vec::new()))
-            } else {
-                None
-            }
-        })
-        .await;
-
-        let mut config = crate::config::Config::default();
-        config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
-
-        let result = downloader.get_app_info("ru.example.app").await;
-        assert!(result.is_err(), "expected a download-link error, got Ok");
-        match result.unwrap_err() {
-            DomainError::ApiError(msg) => {
-                assert!(msg.contains("500"), "unexpected message: {}", msg);
-            }
-            other => panic!("expected ApiError, got: {:?}", other),
-        }
-    }
-
-    #[tokio::test]
-    async fn get_app_info_uses_first_download_url() {
-        // One-URL policy: a non-empty downloadUrls yields the (single) URL.
-        let base_url = spawn_test_server(move |request| {
-            if request.starts_with("GET /applicationData/overallInfo") {
-                Some((200, overall_info_json("ru.example.app", "1.0.0")))
-            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
-                Some((200, download_link_json("https://example.com/app.apk", 7)))
-            } else {
-                None
-            }
-        })
-        .await;
-
-        let mut config = crate::config::Config::default();
-        config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
-
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        assert_eq!(
-            info.download_url,
-            Some("https://example.com/app.apk".to_string())
-        );
-    }
-
-    #[tokio::test]
     async fn multiple_download_urls_are_rejected() {
         // One-URL policy: a download-link response advertising more than one URL
         // is ambiguous and must be rejected rather than silently picking one.
+        // The download link is fetched lazily, so the rejection surfaces during
+        // download_app rather than get_app_info.
         let base_url = spawn_test_server(move |request| {
             if request.starts_with("GET /applicationData/overallInfo") {
                 Some((200, overall_info_json("ru.example.app", "1.0.0")))
@@ -1297,7 +1206,13 @@ mod tests {
         config.api.base_url = base_url;
         let downloader = RuStoreDownloader::new(&config).unwrap();
 
-        let result = downloader.get_app_info("ru.example.app").await;
+        let parent = uniq_temp_dir("rustore-multi-url");
+        let download_dir = parent.join("download");
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
         assert!(result.is_err(), "expected a multiple-URL error, got Ok");
         match result.unwrap_err() {
             DomainError::DownloadError(msg) => {
@@ -1308,6 +1223,8 @@ mod tests {
             }
             other => panic!("expected DownloadError, got: {:?}", other),
         }
+
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
@@ -1455,6 +1372,87 @@ mod tests {
         .await;
         *base_url_cell.lock().unwrap() = Some(base_url.clone());
         base_url
+    }
+
+    /// Spawns a fake server implementing the full download flow (overallInfo →
+    /// download-link → GET /file) that also counts how many times the
+    /// download-link POST endpoint is hit. Requires `apk` to be served at
+    /// `{base}/file` and advertised by the download-link response.
+    /// Returns `(base_url, download_link_post_count)`.
+    async fn spawn_counting_download_flow_server(apk: Vec<u8>) -> (String, Arc<AtomicUsize>) {
+        let post_count: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+        let post_count_cell = Arc::clone(&post_count);
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                post_count_cell.fetch_add(1, Ordering::SeqCst);
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), apk.len() as u64),
+                ))
+            } else if request.starts_with("GET /file") {
+                Some((200, apk.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+        (base_url, post_count)
+    }
+
+    #[tokio::test]
+    async fn get_app_info_makes_no_download_link_request() {
+        // get_app_info is a pure metadata read: it must never hit the
+        // download-link endpoint, even when the app is downloadable.
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let (base_url, post_count) = spawn_counting_download_flow_server(apk).await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        assert_eq!(info.package_name, "ru.example.app");
+
+        assert_eq!(
+            post_count.load(Ordering::SeqCst),
+            0,
+            "get_app_info must not request a download link"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_fetches_download_link_once() {
+        // The download link is fetched lazily, exactly once, during the
+        // download itself — not as a side effect of get_app_info.
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let (base_url, post_count) = spawn_counting_download_flow_server(apk).await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-dl-link-once");
+        let download_dir = parent.join("download");
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(result.is_ok(), "download should succeed: {:?}", result);
+
+        assert_eq!(
+            post_count.load(Ordering::SeqCst),
+            1,
+            "the full flow must fetch the download link exactly once"
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[tokio::test]
@@ -1908,7 +1906,6 @@ mod tests {
             max_sdk_version: 34,
             target_sdk_version: 33,
             icon_url: String::new(),
-            download_url: None,
             integration_type: "rustore".to_string(),
             rating: None,
             whats_new: None,

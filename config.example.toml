@@ -26,8 +26,8 @@ supported_locales = ["ru"]
 screen_density = 480
 # Android SDK level: 21+
 sdk_version = 33
-# Request a unified APK without split bundles
-without_splits = false
+# Request a unified APK without split bundles (default: true)
+without_splits = true
 # Mobile services ecosystem: GMS (Google), HMS (Huawei). Empty = none
 mobile_services = ["GMS"]
 

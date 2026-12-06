@@ -26,7 +26,6 @@ pub struct AppInfo {
     pub max_sdk_version: i64,
     pub target_sdk_version: i64,
     pub icon_url: String,
-    pub download_url: Option<String>,
     pub integration_type: String,
     pub rating: Option<Rating>,
     pub whats_new: Option<String>,
@@ -97,7 +96,6 @@ mod tests {
             max_sdk_version: 34,
             target_sdk_version: 33,
             icon_url: "https://example.com/icon.png".to_string(),
-            download_url: Some("https://example.com/app.apk".to_string()),
             integration_type: "rustore".to_string(),
             rating: Some(Rating {
                 average: 4.5,

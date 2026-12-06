@@ -79,7 +79,6 @@ mod tests {
                 max_sdk_version: 34,
                 target_sdk_version: 33,
                 icon_url: "https://example.com/icon.png".to_string(),
-                download_url: Some("https://example.com/app.apk".to_string()),
                 integration_type: "rustore".to_string(),
                 rating: None,
                 whats_new: None,

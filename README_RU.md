@@ -97,8 +97,8 @@ supported_locales = ["ru"]
 screen_density = 480
 # Уровень Android SDK (21+)
 sdk_version = 33
-# Запросить unified APK без split-пакетов
-without_splits = false
+# Запросить unified APK без split-пакетов (по умолчанию: true)
+without_splits = true
 # Мобильные сервисы: GMS (Google), HMS (Huawei). Пусто — без сервисов
 mobile_services = ["GMS"]
 
@@ -122,15 +122,13 @@ rustore_apk_downloader -j ru.yandex.yandexmaps | jq '"\(.file_size) байт ≈
 # Проверить существование пакета
 rustore_apk_downloader -j ru.yandex.yandexmaps > /dev/null && echo "существует"
 
-# Проверить, доступно ли приложение для скачивания (у внешних download_url = null)
-url=$(rustore_apk_downloader -j ru.yandex.yandexmaps | jq -r '.download_url // "внешний источник"')
-echo "Ссылка: $url"
+# Определить внешние приложения (integration_type != "rustore"). Внимание:
+# --json-info больше не содержит download_url; он запрашивается лениво и только
+# во время скачивания.
+rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type}'
 
 # Получить app_id для использования в API
 rustore_apk_downloader -j ru.yandex.yandexmaps | jq '.app_id'
-
-# Определить внешние приложения (integration_type != "rustore")
-rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type, dl: .download_url}'
 
 # Сохранить метаданные и скачать отдельно
 rustore_apk_downloader -j ru.yandex.yandexmaps > meta.json
