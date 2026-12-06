@@ -698,10 +698,7 @@ impl AppRepository for RuStoreDownloader {
             let apk_filename = &apk_files[0];
 
             // Check for dangerous file paths
-            if apk_filename.contains("..")
-                || apk_filename.starts_with('/')
-                || apk_filename.contains("../")
-            {
+            if util::is_dangerous_entry_name(apk_filename) {
                 return Err(DomainError::ValidationError(format!(
                     "Dangerous file path detected in ZIP: {}",
                     apk_filename

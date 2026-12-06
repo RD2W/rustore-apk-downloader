@@ -33,6 +33,21 @@ pub async fn calculate_file_hash(file_path: &str) -> Result<String, DomainError>
         .collect())
 }
 
+/// Returns true if an untrusted ZIP entry name is dangerous.
+///
+/// A name is dangerous if it could escape its containing directory when
+/// written to disk: it contains a parent-dir component (`..`), or is an
+/// absolute path (leading `/` or `\\`). Both separator forms (`../` and
+/// `..\\`) are covered so traversal is rejected consistently on every
+/// platform.
+pub(crate) fn is_dangerous_entry_name(name: &str) -> bool {
+    name.contains("..")
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains("../")
+        || name.contains("..\\")
+}
+
 /// Validates ZIP archive entries for path traversal safety.
 pub fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
     let file = std::fs::File::open(zip_path)
@@ -52,7 +67,7 @@ pub fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
             DomainError::ValidationError(format!("Error reading ZIP entry name: {}", e))
         })?;
 
-        if file_name.contains("..") || file_name.starts_with('/') || file_name.contains("../") {
+        if is_dangerous_entry_name(&file_name) {
             return Err(DomainError::ValidationError(format!(
                 "ZIP archive contains dangerous file path: {}",
                 file_name
@@ -421,6 +436,24 @@ mod tests {
         match result.unwrap_err() {
             DomainError::ValidationError(msg) => {
                 assert!(msg.contains("../evil"), "unexpected message: {}", msg);
+            }
+            other => panic!("Expected ValidationError, got: {:?}", other),
+        }
+
+        std::fs::remove_file(&zip_path).ok();
+    }
+
+    #[test]
+    fn validate_zip_file_rejects_backslash_parent_dir() {
+        let dir = std::env::temp_dir();
+        let zip_path = dir.join("test_evil_zip_backslash.zip");
+        make_zip(&zip_path, &["..\\evil"]);
+
+        let result = validate_zip_file(zip_path.to_str().unwrap());
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            DomainError::ValidationError(msg) => {
+                assert!(msg.contains("..\\evil"), "unexpected message: {}", msg);
             }
             other => panic!("Expected ValidationError, got: {:?}", other),
         }
