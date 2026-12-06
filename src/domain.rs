@@ -60,6 +60,9 @@ pub enum DomainError {
     #[error("Download error: {0}")]
     DownloadError(String),
 
+    #[error("Download unavailable: {0}")]
+    DownloadUnavailable(String),
+
     #[error("Validation error: {0}")]
     ValidationError(String),
 
@@ -134,6 +137,13 @@ mod tests {
         assert_eq!(
             format!("{}", DomainError::DownloadError("interrupted".to_string())),
             "Download error: interrupted"
+        );
+        assert_eq!(
+            format!(
+                "{}",
+                DomainError::DownloadUnavailable("external".to_string())
+            ),
+            "Download unavailable: external"
         );
         assert_eq!(
             format!("{}", DomainError::ValidationError("corrupt".to_string())),

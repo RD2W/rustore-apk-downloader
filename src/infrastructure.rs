@@ -325,7 +325,7 @@ impl RuStoreDownloader {
             .first()
             .map(|du| du.url.clone())
             .ok_or_else(|| {
-                DomainError::ApiError(
+                DomainError::DownloadUnavailable(
                     "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
                 )
             })
@@ -378,14 +378,14 @@ impl AppRepository for RuStoreDownloader {
                 log::info!("Got download link for {}", body.package_name);
                 Some(url)
             }
-            Err(e) => {
+            Err(DomainError::DownloadUnavailable(_)) => {
                 log::warn!(
-                    "Could not get download link for {}: {}",
-                    body.package_name,
-                    e
+                    "No download link for {}: app may be served from an external source",
+                    body.package_name
                 );
                 None
             }
+            Err(e) => return Err(e),
         };
 
         let integration_type = body
@@ -1035,6 +1035,13 @@ mod tests {
                 .to_string()
                 .into_bytes();
                 Some((200, body))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                Some((
+                    200,
+                    serde_json::json!({ "downloadUrls": [] })
+                        .to_string()
+                        .into_bytes(),
+                ))
             } else {
                 Some((404, Vec::new()))
             }
@@ -1049,6 +1056,88 @@ mod tests {
         assert_eq!(
             info.integration_type, "external.ru",
             "integration_type must fall back to aggregatorInfo.source when displayedSource is absent"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_app_info_keeps_none_for_external_app() {
+        // An empty downloadUrls array means the app is served from an external
+        // source: get_app_info must still succeed, with download_url == None.
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                Some((
+                    200,
+                    serde_json::json!({ "downloadUrls": [] })
+                        .to_string()
+                        .into_bytes(),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        assert_eq!(info.download_url, None);
+    }
+
+    #[tokio::test]
+    async fn get_app_info_propagates_download_link_failure() {
+        // A genuine download-link failure (HTTP 500) must surface as an error,
+        // not be silently swallowed into download_url == None.
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                Some((500, Vec::new()))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let result = downloader.get_app_info("ru.example.app").await;
+        assert!(result.is_err(), "expected a download-link error, got Ok");
+        match result.unwrap_err() {
+            DomainError::ApiError(msg) => {
+                assert!(msg.contains("500"), "unexpected message: {}", msg);
+            }
+            other => panic!("expected ApiError, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_app_info_uses_first_download_url() {
+        // One-URL policy: a non-empty downloadUrls yields the (single) URL.
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                Some((200, download_link_json("https://example.com/app.apk")))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        assert_eq!(
+            info.download_url,
+            Some("https://example.com/app.apk".to_string())
         );
     }
 
