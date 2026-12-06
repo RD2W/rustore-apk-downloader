@@ -612,18 +612,15 @@ impl AppRepository for RuStoreDownloader {
                 )));
             }
 
-            // Create safe path for extracted APK
-            let extracted_apk_filename =
-                crate::config::render_file_name(&self.file_name_template, app_info);
-            let extracted_apk_path = std::path::Path::new(&sanitized_download_path)
-                .join(&extracted_apk_filename)
+            // Extract the APK to a temporary file first and validate it before
+            // renaming it into place, so a partial or corrupt extraction never
+            // leaves a partial file at the final path.
+            let extract_temp = temp_path(std::path::Path::new(&sanitized_download_path), app_info)
                 .to_string_lossy()
-                .to_string();
+                .into_owned();
+            let mut extract_guard = TempFileGuard::new(extract_temp.clone());
 
-            // The extracted file must sit directly inside the download dir.
-            self.ensure_within_base(&extracted_apk_path, &sanitized_download_path)?;
-
-            log::info!("Extracting APK file to: {}", extracted_apk_path);
+            log::info!("Extracting APK file to temp path: {}", extract_temp);
 
             // Extract the APK file (stream directly to disk to avoid buffering in memory)
             {
@@ -631,8 +628,8 @@ impl AppRepository for RuStoreDownloader {
                     DomainError::ValidationError(format!("Cannot find APK in ZIP: {}", e))
                 })?;
 
-                let mut out_file = std::fs::File::create(&extracted_apk_path).map_err(|e| {
-                    log::error!("Cannot create APK file '{}': {}", extracted_apk_path, e);
+                let mut out_file = std::fs::File::create(&extract_temp).map_err(|e| {
+                    log::error!("Cannot create temp APK file '{}': {}", extract_temp, e);
                     DomainError::FileSystemError(format!("Cannot create APK file: {}", e))
                 })?;
 
@@ -641,19 +638,23 @@ impl AppRepository for RuStoreDownloader {
                 })?;
             } // End scope to drop the ZipFile before async operations
 
-            log::info!("APK extracted to {}", extracted_apk_path);
-
-            // Verify the extracted APK
-            if !util::is_valid_apk_file(&extracted_apk_path)? {
+            // Verify the extracted APK before touching the final path; on
+            // failure the temp guard removes the partial temp file.
+            if !util::is_valid_apk_file(&extract_temp)? {
                 return Err(DomainError::ValidationError(format!(
                     "Extracted file is not a valid APK: {}",
-                    extracted_apk_path
+                    extract_temp
                 )));
             }
 
-            // Check hash of extracted APK
-            let extracted_apk_hash = util::calculate_file_hash(&extracted_apk_path).await?;
-            log::info!("Extracted APK SHA-256 hash: {}", extracted_apk_hash);
+            // Rename the temp file into place (containment-checked) and consume
+            // the extract guard on success.
+            let final_path = self.finalize_apk(
+                &extract_temp,
+                &sanitized_download_path,
+                app_info,
+                &mut extract_guard,
+            )?;
 
             // Remove temporary ZIP file
             std::fs::remove_file(&temp_file_path).map_err(|e| {
@@ -663,7 +664,7 @@ impl AppRepository for RuStoreDownloader {
             temp_guard.consume();
             log::info!("Temporary ZIP archive {} removed", temp_file_path);
 
-            Ok(util::clean_windows_path(&extracted_apk_path))
+            Ok(final_path)
         } else {
             log::info!("Downloaded file is neither a valid APK nor a ZIP archive");
             Err(DomainError::ValidationError(format!(
@@ -679,7 +680,7 @@ mod tests {
     use super::*;
     use std::io::Write as _;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1561,6 +1562,84 @@ mod tests {
             }
             other => panic!("expected ValidationError, got: {:?}", other),
         }
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn zip_extraction_preserves_existing_apk_on_failure() {
+        // A failed extraction must not clobber a previously downloaded APK at
+        // the final path. First serve a valid APK directly, then serve a broken
+        // container (a ZIP with one non-APK entry) and assert the existing
+        // .apk byte-for-byte unchanged.
+        let valid_apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let broken_container = make_container_zip_bytes(&["inner.apk"]);
+
+        let request_count: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+        let request_count_cell = Arc::clone(&request_count);
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                let n = request_count_cell.load(Ordering::SeqCst);
+                let size = if n == 0 {
+                    valid_apk.len()
+                } else {
+                    broken_container.len()
+                };
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), size as u64),
+                ))
+            } else if request.starts_with("GET /file") {
+                let n = request_count_cell.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Some((200, valid_apk.clone()))
+                } else {
+                    Some((200, broken_container.clone()))
+                }
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-preserve");
+        let download_dir = parent.join("download");
+
+        let info = test_app_info("ru.example.app", "1.0.0");
+
+        // 1) valid APK (direct) → finalizes an .apk in the download dir.
+        let first = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(first.is_ok(), "first download should succeed: {:?}", first);
+        let first_path = first.unwrap();
+        let original_bytes = std::fs::read(&first_path).unwrap();
+
+        // 2) broken container → extraction fails; the existing .apk must remain
+        // byte-for-byte unchanged.
+        let second = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(
+            second.is_err(),
+            "broken container must fail extraction: {:?}",
+            second
+        );
+
+        let after_bytes = std::fs::read(&first_path).unwrap();
+        assert_eq!(
+            after_bytes, original_bytes,
+            "existing APK must not be modified by a failed extraction"
+        );
 
         std::fs::remove_dir_all(&parent).unwrap();
     }
