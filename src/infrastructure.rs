@@ -643,7 +643,7 @@ impl AppRepository for RuStoreDownloader {
         // AndroidManifest.xml + classes.dex), finalize it directly. A valid
         // APK may legitimately embed another .apk in its assets, so this must
         // be checked before treating the file as a container.
-        if util::is_valid_apk_file(&temp_file_path)? {
+        if crate::artifact::is_valid_apk_file(&temp_file_path)? {
             log::info!("Downloaded file is a valid APK, finalizing...");
             return self.finalize_apk(
                 &temp_file_path,
@@ -655,11 +655,11 @@ impl AppRepository for RuStoreDownloader {
 
         // Otherwise, a ZIP archive is treated as a container that holds
         // exactly one APK to extract.
-        if util::is_zip_file(&temp_file_path)? {
+        if crate::artifact::is_zip_file(&temp_file_path)? {
             log::info!("Downloaded file is a ZIP archive, extracting APK...");
 
             // Validate ZIP file
-            util::validate_zip_file(&temp_file_path)?;
+            crate::artifact::validate_zip_file(&temp_file_path)?;
 
             // Open the ZIP file and look for APK files
             let zip_file = std::fs::File::open(&temp_file_path).map_err(|e| {
@@ -704,7 +704,7 @@ impl AppRepository for RuStoreDownloader {
             let apk_filename = &apk_files[0];
 
             // Check for dangerous file paths
-            if util::is_dangerous_entry_name(apk_filename) {
+            if crate::artifact::is_dangerous_entry_name(apk_filename) {
                 return Err(DomainError::ValidationError(format!(
                     "Dangerous file path detected in ZIP: {}",
                     apk_filename
@@ -743,7 +743,7 @@ impl AppRepository for RuStoreDownloader {
 
             // Verify the extracted APK before touching the final path; on
             // failure the temp guard removes the partial temp file.
-            if !util::is_valid_apk_file(&extract_temp)? {
+            if !crate::artifact::is_valid_apk_file(&extract_temp)? {
                 return Err(DomainError::ValidationError(format!(
                     "Extracted file is not a valid APK: {}",
                     extract_temp
@@ -1267,7 +1267,7 @@ mod tests {
         make_container_zip(&apk_path, &["AndroidManifest.xml", "classes.dex"]);
 
         assert!(
-            util::is_valid_apk_file(apk_path.to_str().unwrap())
+            crate::artifact::is_valid_apk_file(apk_path.to_str().unwrap())
                 .expect("fixture should be inspectable"),
             "fixture zip with manifest + classes.dex must validate as an APK"
         );
@@ -1629,7 +1629,7 @@ mod tests {
             "existing file content must be replaced by the downloaded APK"
         );
         assert!(
-            util::is_valid_apk_file(final_path.to_str().unwrap()).unwrap(),
+            crate::artifact::is_valid_apk_file(final_path.to_str().unwrap()).unwrap(),
             "the overwritten file must be a valid APK"
         );
 
@@ -2300,7 +2300,7 @@ mod tests {
         );
         let final_path = result.unwrap();
         assert!(
-            util::is_valid_apk_file(&final_path).unwrap(),
+            crate::artifact::is_valid_apk_file(&final_path).unwrap(),
             "finalized file must be a valid APK"
         );
 

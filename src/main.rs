@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 mod application;
+mod artifact;
 mod cli;
 mod config;
 mod display;
