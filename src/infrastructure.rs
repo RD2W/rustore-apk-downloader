@@ -2405,14 +2405,30 @@ mod tests {
 
     proptest! {
         #[test]
-        fn extract_size_limit_is_monotone_and_capped(n in 0u64..=u64::MAX) {
+        fn extract_size_limit_returns_cap_for_unknown_size(_dummy in 0u8..1) {
+            let cap = extract_size_limit(0);
+            prop_assert_eq!(extract_size_limit(0), cap); // explicit unknown-size contract
+            prop_assert!(cap > 0);
+        }
+
+        #[test]
+        fn extract_size_limit_is_monotone_and_capped(n in 1u64..=u64::MAX) {
             let cap = extract_size_limit(0);
             let limit = extract_size_limit(n);
             prop_assert!(limit <= cap);
-            if n > 0 {
-                prop_assert!(limit >= n.min(cap));
-            }
-            prop_assert!(limit >= extract_size_limit(n / 2));
+            prop_assert!(limit >= n.min(cap));
+            prop_assert!(limit >= extract_size_limit(n / 2 + 1));
         }
+    }
+
+    #[test]
+    fn extract_size_limit_small_values() {
+        // Pin the piecewise semantics near the 0/1 boundary so the sentinel
+        // (0 → full cap) and the linear regime (n ≥ 1 → 10n, capped) are both
+        // exercised regardless of what the u64 generator happens to sample.
+        assert_eq!(extract_size_limit(0), 8 * 1024 * 1024 * 1024);
+        assert_eq!(extract_size_limit(1), 10);
+        assert_eq!(extract_size_limit(10), 100);
+        assert_eq!(extract_size_limit(1000), 10_000);
     }
 }
