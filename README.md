@@ -151,13 +151,17 @@ cargo build --release
 
 ### Cross-platform builds
 
+Linux binaries are built as statically-linked musl executables using `cargo-zigbuild` (requires `zig` on the host):
+
 ```bash
-make install-targets    # one-time: install cross and rustup targets
-make linux              # x86_64 + aarch64
+make install-targets    # one-time: install zig, cargo-zigbuild, cross and rustup targets
+make linux              # x86_64 + aarch64 (static musl)
 make windows            # x86_64
 make all                # all platforms
 make linux-upx          # linux + UPX compression (2.7 MB per binary)
 ```
+
+On Ubuntu, install zig with `snap install zig --classic --beta`.
 
 On macOS, build natively:
 ```bash
@@ -167,7 +171,7 @@ cargo build --release   # or directly
 
 Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
 
-> **Note:** x86_64 Linux uses native `cargo build` instead of `cross build` due to a GCC memcmp bug in the cross Docker image. The CI workflow (`release.yml`) handles this automatically.
+Release binaries are stripped via `[profile.release] strip = true` in `Cargo.toml`.
 
 ## Architecture
 

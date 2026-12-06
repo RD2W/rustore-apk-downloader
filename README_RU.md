@@ -151,13 +151,17 @@ cargo build --release
 
 ### Кроссплатформенная сборка
 
+Бинарники под Linux собираются как статически слинкованные musl-исполняемые файлы через `cargo-zigbuild` (требуется `zig` на хосте):
+
 ```bash
-make install-targets    # установка cross и rustup целей
-make linux              # x86_64 + aarch64
+make install-targets    # установка zig, cargo-zigbuild, cross и rustup целей
+make linux              # x86_64 + aarch64 (статический musl)
 make windows            # x86_64
 make all                # все платформы
 make linux-upx          # linux + UPX-сжатие (2,7 МБ на бинарник)
 ```
+
+На Ubuntu установите zig: `snap install zig --classic --beta`.
 
 На macOS — нативная сборка:
 ```bash
@@ -167,7 +171,7 @@ cargo build --release   # или напрямую
 
 Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
 
-> **Примечание:** для Linux x86_64 используется нативный `cargo build` вместо `cross build` из-за бага GCC (memcmp) в Docker-образе cross. CI-воркфлоу (`release.yml`) учитывает это автоматически.
+Релизные бинарники стрипаются через `[profile.release] strip = true` в `Cargo.toml`.
 
 ## Архитектура
 

@@ -20,21 +20,25 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install zig
+        uses: mlugg/setup-zig@v2
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked
-      - name: Strip binary
-        run: strip target/release/rustore_apk_downloader
+        run: cargo zigbuild --target x86_64-unknown-linux-musl --release --locked
       - name: Install UPX
         uses: ./.github/actions/install-upx
       - name: UPX
-        run: upx --best --lzma target/release/rustore_apk_downloader
+        run: upx --best --lzma target/x86_64-unknown-linux-musl/release/rustore_apk_downloader
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
-          path: target/release/rustore_apk_downloader
+          path: target/x86_64-unknown-linux-musl/release/rustore_apk_downloader
 
   build-linux-aarch64:
     name: Linux aarch64
@@ -43,21 +47,25 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Install cross
-        run: cargo install cross --locked
+        with:
+          targets: aarch64-unknown-linux-musl
+      - name: Install zig
+        uses: mlugg/setup-zig@v2
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
-      - name: Build with cross
-        run: cross build --target aarch64-unknown-linux-gnu --release --locked
+      - name: Build
+        run: cargo zigbuild --target aarch64-unknown-linux-musl --release --locked
       - name: Install UPX
         uses: ./.github/actions/install-upx
       - name: UPX
-        run: upx --best --lzma target/aarch64-unknown-linux-gnu/release/rustore_apk_downloader
+        run: upx --best --lzma target/aarch64-unknown-linux-musl/release/rustore_apk_downloader
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: linux-aarch64
-          path: target/aarch64-unknown-linux-gnu/release/rustore_apk_downloader
+          path: target/aarch64-unknown-linux-musl/release/rustore_apk_downloader
 
   # ---- Windows build ----
   build-windows-x86_64:
