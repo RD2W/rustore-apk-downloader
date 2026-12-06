@@ -5,7 +5,7 @@
 mod common;
 
 use common::{
-    Config, DomainError, HEADER_RUSTORE_VER_CODE, artifact, download_link_json,
+    Config, HEADER_RUSTORE_VER_CODE, RepositoryError, artifact, download_link_json,
     empty_download_link_json, make_container_zip, make_container_zip_bytes, make_service,
     overall_info_json, overall_info_json_with_null_aggregator, pkg, spawn_capture_server,
     spawn_counting_download_flow_server, spawn_download_flow_server, spawn_test_server,
@@ -311,10 +311,10 @@ mod http_behaviour_tests {
 
         let result = service.get_app_info(&pkg("ru.example.app")).await;
         match result {
-            Err(DomainError::ApiError(msg)) => {
-                assert!(msg.contains("404"), "unexpected message: {}", msg);
+            Err(RepositoryError::Api { message, .. }) => {
+                assert!(message.contains("404"), "unexpected message: {}", message);
             }
-            other => panic!("expected ApiError, got: {:?}", other),
+            other => panic!("expected Api, got: {:?}", other),
         }
     }
 }
@@ -360,13 +360,13 @@ mod download_flow_tests {
             .await;
         assert!(result.is_err(), "expected a multiple-URL error, got Ok");
         match result.unwrap_err() {
-            DomainError::DownloadError(msg) => {
+            RepositoryError::Download { message, .. } => {
                 assert_eq!(
-                    msg,
+                    message,
                     "download link returned multiple URLs; expected exactly one"
                 );
             }
-            other => panic!("expected DownloadError, got: {:?}", other),
+            other => panic!("expected Download, got: {:?}", other),
         }
 
         std::fs::remove_dir_all(&parent).unwrap();
@@ -715,10 +715,10 @@ mod download_flow_tests {
 
         assert!(result.is_err(), "two-APK container must be rejected");
         match result.unwrap_err() {
-            DomainError::ValidationError(msg) => {
+            RepositoryError::Validation(msg) => {
                 assert!(msg.contains("multiple APK"), "unexpected message: {}", msg);
             }
-            other => panic!("expected ValidationError, got: {:?}", other),
+            other => panic!("expected Validation, got: {:?}", other),
         }
 
         std::fs::remove_dir_all(&parent).unwrap();
@@ -838,14 +838,14 @@ mod download_flow_tests {
             .await;
 
         match result {
-            Err(DomainError::DownloadError(msg)) => {
+            Err(RepositoryError::Download { message, .. }) => {
                 assert!(
-                    msg.contains("definitely not an apk"),
+                    message.contains("definitely not an apk"),
                     "error must include the response body, got: {}",
-                    msg
+                    message
                 );
             }
-            other => panic!("expected DownloadError, got: {:?}", other),
+            other => panic!("expected Download, got: {:?}", other),
         }
 
         std::fs::remove_dir_all(&parent).unwrap();
@@ -881,10 +881,14 @@ mod download_flow_tests {
             .await;
 
         match result {
-            Err(DomainError::DownloadError(msg)) => {
-                assert!(msg.contains("Unauthorized"), "unexpected message: {}", msg);
+            Err(RepositoryError::Download { message, .. }) => {
+                assert!(
+                    message.contains("Unauthorized"),
+                    "unexpected message: {}",
+                    message
+                );
             }
-            other => panic!("expected DownloadError, got: {:?}", other),
+            other => panic!("expected Download, got: {:?}", other),
         }
 
         std::fs::remove_dir_all(&parent).unwrap();
@@ -1018,14 +1022,14 @@ mod download_flow_tests {
             result
         );
         match result {
-            Err(DomainError::DownloadError(msg)) => {
+            Err(RepositoryError::Download { message, .. }) => {
                 assert!(
-                    msg.starts_with("Error reading download stream"),
+                    message.starts_with("Error reading download stream"),
                     "unexpected error message: {}",
-                    msg
+                    message
                 );
             }
-            other => panic!("expected DownloadError, got: {:?}", other),
+            other => panic!("expected Download, got: {:?}", other),
         }
 
         std::fs::remove_dir_all(&parent).unwrap();

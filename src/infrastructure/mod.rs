@@ -1,4 +1,4 @@
-use crate::domain::DomainError;
+use crate::application::RepositoryError;
 
 mod http;
 mod transport;
@@ -27,10 +27,10 @@ pub struct RuStoreDownloader {
 
 impl RuStoreDownloader {
     /// Creates a new instance of the downloader configured via Config.
-    pub fn new(config: &crate::config::Config) -> Result<Self, DomainError> {
+    pub fn new(config: &crate::config::Config) -> Result<Self, RepositoryError> {
         let ver_code = reqwest::header::HeaderValue::from_str(&config.api.rustore_ver_code)
             .map_err(|e| {
-                DomainError::ValidationError(format!("Invalid api.rustore_ver_code: {}", e))
+                RepositoryError::Validation(format!("Invalid api.rustore_ver_code: {}", e))
             })?;
 
         let mut headers = reqwest::header::HeaderMap::new();
@@ -42,7 +42,7 @@ impl RuStoreDownloader {
             .default_headers(headers)
             .build()
             .map_err(|e| {
-                DomainError::NetworkError(format!("Failed to build HTTP client: {}", e))
+                RepositoryError::network(format!("Failed to build HTTP client: {}", e), e)
             })?;
 
         Ok(Self {
@@ -56,9 +56,10 @@ impl RuStoreDownloader {
 
     /// Resolves path to absolute form without requiring it to exist.
     /// Also checks for unresolved path traversal patterns.
-    fn sanitize_path(&self, path: &str) -> Result<String, DomainError> {
-        let abs_path = std::path::absolute(path)
-            .map_err(|e| DomainError::FileSystemError(format!("Invalid path '{}': {}", path, e)))?;
+    fn sanitize_path(&self, path: &str) -> Result<String, RepositoryError> {
+        let abs_path = std::path::absolute(path).map_err(|e| {
+            RepositoryError::file_system(format!("Invalid path '{}': {}", path, e), e)
+        })?;
 
         let normalized = abs_path.to_string_lossy().to_string();
 
@@ -68,10 +69,10 @@ impl RuStoreDownloader {
             || normalized.ends_with("\\..");
 
         if has_traversal {
-            return Err(DomainError::FileSystemError(format!(
-                "Path traversal detected: {}",
-                path
-            )));
+            return Err(RepositoryError::FileSystem {
+                message: format!("Path traversal detected: {}", path),
+                source: None,
+            });
         }
 
         log::info!("Sanitized path: {}", normalized);
@@ -196,8 +197,8 @@ mod tests {
 
         let result = RuStoreDownloader::new(&config);
         match result {
-            Err(DomainError::ValidationError(_)) => {}
-            Err(e) => panic!("expected ValidationError, got: {:?}", e),
+            Err(RepositoryError::Validation(_)) => {}
+            Err(e) => panic!("expected Validation, got: {:?}", e),
             Ok(_) => panic!("expected an error, got Ok"),
         }
     }
@@ -394,7 +395,7 @@ mod tests {
         let downloader = RuStoreDownloader::new(&crate::config::Config::default()).unwrap();
         assert!(matches!(
             downloader.sanitize_path("/tmp/out/../evil"),
-            Err(DomainError::FileSystemError(_))
+            Err(RepositoryError::FileSystem { .. })
         ));
         assert!(downloader.sanitize_path("/tmp/out/plain").is_ok());
     }

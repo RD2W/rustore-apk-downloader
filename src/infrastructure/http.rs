@@ -1,5 +1,5 @@
-use crate::application::{AppArtifactSource, AppMetadataSource};
-use crate::domain::{AppInfo, DomainError, PackageName, Rating};
+use crate::application::{AppArtifactSource, AppMetadataSource, RepositoryError};
+use crate::domain::{AppInfo, PackageName, Rating};
 use crate::util;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -144,7 +144,7 @@ pub(super) fn redacted_url(url: &str) -> &str {
 impl AppMetadataSource for RuStoreDownloader {
     /// Fetches app metadata. Purely a metadata read: it never requests a
     /// download link.
-    async fn get_app_info(&self, package_name: &PackageName) -> Result<AppInfo, DomainError> {
+    async fn get_app_info(&self, package_name: &PackageName) -> Result<AppInfo, RepositoryError> {
         log::info!(
             "Attempting to get app info for package: {}",
             package_name.as_str()
@@ -161,29 +161,34 @@ impl AppMetadataSource for RuStoreDownloader {
             .get(&url)
             .send()
             .await
-            .map_err(|e| DomainError::NetworkError(format!("Request failed: {}", e)))?;
+            .map_err(|e| RepositoryError::network(format!("Request failed: {}", e), e))?;
 
         let status_code = response.status();
         log::info!("Overall info request status: {}", status_code);
 
         if !status_code.is_success() {
-            return Err(DomainError::ApiError(format!(
-                "Failed to get application info. Request returned status code: {}",
-                status_code
-            )));
+            return Err(RepositoryError::Api {
+                message: format!(
+                    "Failed to get application info. Request returned status code: {}",
+                    status_code
+                ),
+                source: None,
+            });
         }
 
         let info: OverallInfoResponse = response
             .json()
             .await
-            .map_err(|e| DomainError::ApiError(format!("Invalid response format: {}", e)))?;
+            .map_err(|e| RepositoryError::api(format!("Invalid response format: {}", e), e))?;
 
         let body = info.body;
 
         // Defense-in-depth: the API response is untrusted, so reject a package
         // name that could be used to build a path outside the download dir.
+        // `PackageName::parse` returns a `domain::DomainError`; at this port
+        // boundary we adapt it into the repository's Validation variant.
         let package_name = PackageName::parse(&body.package_name)
-            .map_err(|e| DomainError::ApiError(e.to_string()))?;
+            .map_err(|e| RepositoryError::Validation(e.to_string()))?;
 
         log::info!(
             "Successfully found app: {}, version: {}, company: {}",
@@ -229,7 +234,7 @@ impl AppMetadataSource for RuStoreDownloader {
 }
 
 impl AppArtifactSource for RuStoreDownloader {
-    async fn fetch_download_link(&self, app_id: i64) -> Result<(String, u64), DomainError> {
+    async fn fetch_download_link(&self, app_id: i64) -> Result<(String, u64), RepositoryError> {
         let mobile_services = if self.device_config.mobile_services.is_empty() {
             serde_json::Value::Null
         } else {
@@ -253,34 +258,38 @@ impl AppArtifactSource for RuStoreDownloader {
             .send()
             .await
             .map_err(|e| {
-                DomainError::NetworkError(format!("Download link request failed: {}", e))
+                RepositoryError::network(format!("Download link request failed: {}", e), e)
             })?;
 
         let download_status = download_response.status();
         log::info!("Download link request status: {}", download_status);
 
         if !download_status.is_success() {
-            return Err(DomainError::ApiError(format!(
-                "Failed to get application download link. HTTP {}",
-                download_status
-            )));
+            return Err(RepositoryError::Api {
+                message: format!(
+                    "Failed to get application download link. HTTP {}",
+                    download_status
+                ),
+                source: None,
+            });
         }
 
         let dl: DownloadLinkResponse = download_response.json().await.map_err(|e| {
-            DomainError::ApiError(format!("Invalid download response format: {}", e))
+            RepositoryError::api(format!("Invalid download response format: {}", e), e)
         })?;
 
         if dl.download_urls.len() > 1 {
-            return Err(DomainError::DownloadError(
-                "download link returned multiple URLs; expected exactly one".to_string(),
-            ));
+            return Err(RepositoryError::Download {
+                message: "download link returned multiple URLs; expected exactly one".to_string(),
+                source: None,
+            });
         }
 
         dl.download_urls
             .first()
             .map(|du| (du.url.clone(), du.size.unwrap_or_default()))
             .ok_or_else(|| {
-                DomainError::DownloadUnavailable(
+                RepositoryError::Unavailable(
                     "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
                 )
             })
@@ -296,7 +305,7 @@ impl AppArtifactSource for RuStoreDownloader {
         expected_size: u64,
         download_path: &str,
         app_info: &AppInfo,
-    ) -> Result<String, DomainError> {
+    ) -> Result<String, RepositoryError> {
         log::info!(
             "Starting download of application: {}",
             app_info.package_name
@@ -316,7 +325,7 @@ impl AppArtifactSource for RuStoreDownloader {
                     sanitized_download_path,
                     e
                 );
-                DomainError::FileSystemError(format!("Cannot create download directory: {}", e))
+                RepositoryError::file_system(format!("Cannot create download directory: {}", e), e)
             })?;
 
         log::info!(
@@ -340,21 +349,27 @@ impl AppArtifactSource for RuStoreDownloader {
             .timeout(std::time::Duration::from_secs(self.download_timeout_secs))
             .send()
             .await
-            .map_err(|e| DomainError::NetworkError(format!("Download request failed: {}", e)))?;
+            .map_err(|e| RepositoryError::network(format!("Download request failed: {}", e), e))?;
 
         let status = response.status();
         if !status.is_success() {
             return if status == 401 {
-                Err(DomainError::DownloadError(format!(
-                    "Failed to download application. Unauthorized access. Request returned status code: {}",
-                    status
-                )))
+                Err(RepositoryError::Download {
+                    message: format!(
+                        "Failed to download application. Unauthorized access. Request returned status code: {}",
+                        status
+                    ),
+                    source: None,
+                })
             } else {
                 let response_text = read_error_body(response).await;
-                Err(DomainError::DownloadError(format!(
-                    "Failed to download application. Request returned status code: {}, Response: {}",
-                    status, response_text
-                )))
+                Err(RepositoryError::Download {
+                    message: format!(
+                        "Failed to download application. Request returned status code: {}, Response: {}",
+                        status, response_text
+                    ),
+                    source: None,
+                })
             };
         }
 
@@ -370,27 +385,27 @@ impl AppArtifactSource for RuStoreDownloader {
         log::info!("Starting to stream download data to file");
         while let Some(chunk_result) = stream.next().await {
             let chunk = chunk_result.map_err(|e| {
-                DomainError::DownloadError(format!("Error reading download stream: {}", e))
+                RepositoryError::download(format!("Error reading download stream: {}", e), e)
             })?;
             // Enforce the live cap BEFORE writing: abort when this chunk would
             // push the running total past the limit.
             let new_total = downloaded + chunk.len() as u64;
             if new_total > limit {
-                return Err(DomainError::DownloadError(format!(
-                    "Download exceeded size limit of {} bytes",
-                    limit
-                )));
+                return Err(RepositoryError::Download {
+                    message: format!("Download exceeded size limit of {} bytes", limit),
+                    source: None,
+                });
             }
             downloaded = new_total;
             file.write_all(&chunk).await.map_err(|e| {
                 log::error!("Error writing to file '{}': {}", temp_file_path, e);
-                DomainError::FileSystemError(format!("Error writing to file: {}", e))
+                RepositoryError::file_system(format!("Error writing to file: {}", e), e)
             })?;
         }
 
         file.flush().await.map_err(|e| {
             log::error!("Error flushing file '{}': {}", temp_file_path, e);
-            DomainError::FileSystemError(format!("Error flushing file: {}", e))
+            RepositoryError::file_system(format!("Error flushing file: {}", e), e)
         })?;
 
         log::info!("File was downloaded from RuStore to {}", temp_file_path);
@@ -404,7 +419,21 @@ impl AppArtifactSource for RuStoreDownloader {
         }
 
         // Calculate a SHA-256 fingerprint of the downloaded file for debug logging.
-        let file_hash = util::calculate_file_hash(&temp_file_path).await?;
+        // `util::calculate_file_hash` still returns a `domain::DomainError`; map it
+        // into the repository FileSystem error at this boundary. The underlying
+        // io::Error is not surfaced by `util`, so no source is preserved here.
+        let file_hash = util::calculate_file_hash(&temp_file_path)
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::FileSystemError(msg) => RepositoryError::FileSystem {
+                    message: msg,
+                    source: None,
+                },
+                other => RepositoryError::FileSystem {
+                    message: other.to_string(),
+                    source: None,
+                },
+            })?;
         log::debug!("Downloaded file SHA-256 fingerprint: {}", file_hash);
 
         // APK-first: if the downloaded file is itself a valid APK (contains
@@ -431,24 +460,24 @@ impl AppArtifactSource for RuStoreDownloader {
 
             // Open the ZIP file and look for APK files
             let zip_file = std::fs::File::open(&temp_file_path).map_err(|e| {
-                DomainError::FileSystemError(format!("Cannot open ZIP file: {}", e))
+                RepositoryError::file_system(format!("Cannot open ZIP file: {}", e), e)
             })?;
 
             let mut archive = ZipArchive::new(zip_file).map_err(|e| {
-                DomainError::ValidationError(format!("Cannot read ZIP archive: {}", e))
+                RepositoryError::Validation(format!("Cannot read ZIP archive: {}", e))
             })?;
 
             // Find APK files in the archive
             let mut apk_files = Vec::new();
             for i in 0..archive.len() {
                 let file = archive.by_index(i).map_err(|e| {
-                    DomainError::ValidationError(format!("Cannot access ZIP entry: {}", e))
+                    RepositoryError::Validation(format!("Cannot access ZIP entry: {}", e))
                 })?;
 
                 let file_name = file
                     .name()
                     .map_err(|e| {
-                        DomainError::ValidationError(format!("Cannot read ZIP entry name: {}", e))
+                        RepositoryError::Validation(format!("Cannot read ZIP entry name: {}", e))
                     })?
                     .into_owned();
                 if file_name.to_lowercase().ends_with(".apk") {
@@ -457,13 +486,14 @@ impl AppArtifactSource for RuStoreDownloader {
             }
 
             if apk_files.is_empty() {
-                return Err(DomainError::DownloadError(
-                    "No APK file found inside the ZIP archive".to_string(),
-                ));
+                return Err(RepositoryError::Download {
+                    message: "No APK file found inside the ZIP archive".to_string(),
+                    source: None,
+                });
             }
 
             if apk_files.len() > 1 {
-                return Err(DomainError::ValidationError(
+                return Err(RepositoryError::Validation(
                     "ZIP archive contains multiple APK files; expected exactly one".to_string(),
                 ));
             }
@@ -473,7 +503,7 @@ impl AppArtifactSource for RuStoreDownloader {
 
             // Check for dangerous file paths
             if crate::artifact::is_dangerous_entry_name(apk_filename) {
-                return Err(DomainError::ValidationError(format!(
+                return Err(RepositoryError::Validation(format!(
                     "Dangerous file path detected in ZIP: {}",
                     apk_filename
                 )));
@@ -492,12 +522,12 @@ impl AppArtifactSource for RuStoreDownloader {
             // Extract the APK file (stream directly to disk to avoid buffering in memory)
             {
                 let mut apk_file_in_zip = archive.by_name(apk_filename).map_err(|e| {
-                    DomainError::ValidationError(format!("Cannot find APK in ZIP: {}", e))
+                    RepositoryError::Validation(format!("Cannot find APK in ZIP: {}", e))
                 })?;
 
                 let declared = apk_file_in_zip.size();
                 if declared > extract_size_limit(expected_size) {
-                    return Err(DomainError::ValidationError(
+                    return Err(RepositoryError::Validation(
                         "ZIP entry exceeds extraction size limit".to_string(),
                     ));
                 }
@@ -505,14 +535,14 @@ impl AppArtifactSource for RuStoreDownloader {
                 let mut out_file = create_temp_file_sync(&extract_temp)?;
 
                 std::io::copy(&mut apk_file_in_zip, &mut out_file).map_err(|e| {
-                    DomainError::FileSystemError(format!("Cannot extract APK from ZIP: {}", e))
+                    RepositoryError::file_system(format!("Cannot extract APK from ZIP: {}", e), e)
                 })?;
             } // End scope to drop the ZipFile before async operations
 
             // Verify the extracted APK before touching the final path; on
             // failure the temp guard removes the partial temp file.
             if !crate::artifact::is_valid_apk_file(&extract_temp)? {
-                return Err(DomainError::ValidationError(format!(
+                return Err(RepositoryError::Validation(format!(
                     "Extracted file is not a valid APK: {}",
                     extract_temp
                 )));
@@ -539,7 +569,7 @@ impl AppArtifactSource for RuStoreDownloader {
             Ok(final_path)
         } else {
             log::info!("Downloaded file is neither a valid APK nor a ZIP archive");
-            Err(DomainError::ValidationError(format!(
+            Err(RepositoryError::Validation(format!(
                 "Downloaded file is not a valid APK: {}",
                 temp_file_path
             )))

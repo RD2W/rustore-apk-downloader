@@ -1,4 +1,4 @@
-use crate::domain::DomainError;
+use crate::application::RepositoryError;
 use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
@@ -19,26 +19,26 @@ pub(crate) fn is_dangerous_entry_name(name: &str) -> bool {
 }
 
 /// Validates ZIP archive entries for path traversal safety.
-pub(crate) fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
+pub(crate) fn validate_zip_file(zip_path: &str) -> Result<(), RepositoryError> {
     let file = std::fs::File::open(zip_path)
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot open ZIP file: {}", e)))?;
+        .map_err(|e| RepositoryError::file_system(format!("Cannot open ZIP file: {}", e), e))?;
 
     let mut archive = ZipArchive::new(file)
-        .map_err(|e| DomainError::ValidationError(format!("Invalid ZIP file: {}", e)))?;
+        .map_err(|e| RepositoryError::Validation(format!("Invalid ZIP file: {}", e)))?;
 
     for i in 0..archive.len() {
         let entry = archive
             .by_index(i)
-            .map_err(|e| DomainError::ValidationError(format!("Error reading ZIP entry: {}", e)))?;
+            .map_err(|e| RepositoryError::Validation(format!("Error reading ZIP entry: {}", e)))?;
 
         // zip 9.x: `name()` returns a Result because file names are not
         // guaranteed to be valid UTF-8, so decoding can fail.
         let file_name = entry.name().map_err(|e| {
-            DomainError::ValidationError(format!("Error reading ZIP entry name: {}", e))
+            RepositoryError::Validation(format!("Error reading ZIP entry name: {}", e))
         })?;
 
         if is_dangerous_entry_name(&file_name) {
-            return Err(DomainError::ValidationError(format!(
+            return Err(RepositoryError::Validation(format!(
                 "ZIP archive contains dangerous file path: {}",
                 file_name
             )));
@@ -49,21 +49,23 @@ pub(crate) fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
 }
 
 /// Checks if a file is a valid APK file (by content, not extension).
-pub fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
+pub fn is_valid_apk_file(file_path: &str) -> Result<bool, RepositoryError> {
     let path = Path::new(file_path);
     if !path.exists() {
         return Ok(false);
     }
 
     if !std::fs::metadata(file_path)
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot access file metadata: {}", e)))?
+        .map_err(|e| {
+            RepositoryError::file_system(format!("Cannot access file metadata: {}", e), e)
+        })?
         .is_file()
     {
         return Ok(false);
     }
 
     let file = std::fs::File::open(file_path).map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for validation: {}", e))
+        RepositoryError::file_system(format!("Cannot open file for validation: {}", e), e)
     })?;
 
     let archive = match ZipArchive::new(file) {
@@ -83,14 +85,14 @@ pub fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
 }
 
 /// Helper function to check if a file is a ZIP file by magic number
-pub(crate) fn is_zip_file(file_path: &str) -> Result<bool, DomainError> {
+pub(crate) fn is_zip_file(file_path: &str) -> Result<bool, RepositoryError> {
     let mut file = std::fs::File::open(file_path).map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for ZIP check: {}", e))
+        RepositoryError::file_system(format!("Cannot open file for ZIP check: {}", e), e)
     })?;
 
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
-        .map_err(|_| DomainError::FileSystemError("Cannot read file header".to_string()))?;
+        .map_err(|e| RepositoryError::file_system("Cannot read file header".to_string(), e))?;
 
     // ZIP files start with PK signature
     Ok(magic[0] == 0x50 && magic[1] == 0x4B)
@@ -174,8 +176,8 @@ mod tests {
 
         let result = is_zip_file(zip_path.to_str().unwrap());
         match result {
-            Err(DomainError::FileSystemError(_)) => {}
-            other => panic!("expected FileSystemError, got: {:?}", other),
+            Err(RepositoryError::FileSystem { .. }) => {}
+            other => panic!("expected FileSystem, got: {:?}", other),
         }
 
         std::fs::remove_file(&zip_path).ok();
@@ -291,10 +293,10 @@ mod tests {
         let result = validate_zip_file(zip_path.to_str().unwrap());
         assert!(result.is_err());
         match result.unwrap_err() {
-            DomainError::ValidationError(msg) => {
+            RepositoryError::Validation(msg) => {
                 assert!(msg.contains("../evil"), "unexpected message: {}", msg);
             }
-            other => panic!("Expected ValidationError, got: {:?}", other),
+            other => panic!("Expected Validation, got: {:?}", other),
         }
 
         std::fs::remove_file(&zip_path).ok();
@@ -309,10 +311,10 @@ mod tests {
         let result = validate_zip_file(zip_path.to_str().unwrap());
         assert!(result.is_err());
         match result.unwrap_err() {
-            DomainError::ValidationError(msg) => {
+            RepositoryError::Validation(msg) => {
                 assert!(msg.contains("..\\evil"), "unexpected message: {}", msg);
             }
-            other => panic!("Expected ValidationError, got: {:?}", other),
+            other => panic!("Expected Validation, got: {:?}", other),
         }
 
         std::fs::remove_file(&zip_path).ok();
@@ -327,10 +329,10 @@ mod tests {
         let result = validate_zip_file(zip_path.to_str().unwrap());
         assert!(result.is_err());
         match result.unwrap_err() {
-            DomainError::ValidationError(msg) => {
+            RepositoryError::Validation(msg) => {
                 assert!(msg.contains("\\evil.bin"), "unexpected message: {}", msg);
             }
-            other => panic!("Expected ValidationError, got: {:?}", other),
+            other => panic!("Expected Validation, got: {:?}", other),
         }
 
         std::fs::remove_file(&zip_path).ok();

@@ -8,10 +8,10 @@
 
 // Re-export the public items integration tests drive so the harness and the
 // tests share a single import surface.
-pub use rustore_apk_downloader::application::AppDownloadService;
+pub use rustore_apk_downloader::application::{AppDownloadService, RepositoryError};
 pub use rustore_apk_downloader::artifact;
 pub use rustore_apk_downloader::config::Config;
-pub use rustore_apk_downloader::domain::{AppInfo, DomainError, PackageName};
+pub use rustore_apk_downloader::domain::{AppInfo, PackageName};
 pub use rustore_apk_downloader::infrastructure::{HEADER_RUSTORE_VER_CODE, RuStoreDownloader};
 
 use std::io::Write as _;

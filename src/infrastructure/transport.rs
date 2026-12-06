@@ -1,4 +1,5 @@
-use crate::domain::{AppInfo, DomainError};
+use crate::application::RepositoryError;
+use crate::domain::AppInfo;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
 
@@ -47,22 +48,22 @@ pub(super) fn download_size_limit(expected: u64) -> u64 {
 /// `create_new(true)` never truncates an existing file and never follows a
 /// symlink, so a pre-created symlink at a predicted temp path cannot redirect
 /// the write to an attacker-chosen target.
-pub(super) async fn create_temp_file(path: &str) -> Result<fs::File, DomainError> {
+pub(super) async fn create_temp_file(path: &str) -> Result<fs::File, RepositoryError> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .await
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot create temporary file: {e}")))
+        .map_err(|e| RepositoryError::file_system(format!("Cannot create temporary file: {e}"), e))
 }
 
 /// Synchronous counterpart of [`create_temp_file`] for the ZIP extract step.
-pub(super) fn create_temp_file_sync(path: &str) -> Result<std::fs::File, DomainError> {
+pub(super) fn create_temp_file_sync(path: &str) -> Result<std::fs::File, RepositoryError> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot create temporary file: {e}")))
+        .map_err(|e| RepositoryError::file_system(format!("Cannot create temporary file: {e}"), e))
 }
 
 /// Guard that removes a temporary file on drop unless consumed (renamed).
@@ -119,7 +120,7 @@ impl RuStoreDownloader {
         &self,
         file_path: &str,
         base_dir: &str,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), RepositoryError> {
         let file = std::path::Path::new(file_path);
         let base = std::path::Path::new(base_dir);
 
@@ -136,10 +137,13 @@ impl RuStoreDownloader {
         };
 
         if bad || file.parent() != Some(base) {
-            return Err(DomainError::FileSystemError(format!(
-                "File path '{}' is outside the download directory",
-                file_path
-            )));
+            return Err(RepositoryError::FileSystem {
+                message: format!(
+                    "File path '{}' is outside the download directory",
+                    file_path
+                ),
+                source: None,
+            });
         }
         Ok(())
     }
@@ -150,7 +154,7 @@ impl RuStoreDownloader {
         sanitized_download_path: &str,
         app_info: &AppInfo,
         temp_guard: &mut TempFileGuard,
-    ) -> Result<String, DomainError> {
+    ) -> Result<String, RepositoryError> {
         let final_file_path = std::path::Path::new(sanitized_download_path)
             .join(crate::filenames::render_file_name(
                 &self.file_name_template,
@@ -169,7 +173,10 @@ impl RuStoreDownloader {
                     // overwritten it atomically, but on Windows it fails instead, so
                     // remove the existing file and retry.
                     std::fs::remove_file(&final_file_path).map_err(|e| {
-                        DomainError::FileSystemError(format!("Cannot replace existing file: {e}"))
+                        RepositoryError::file_system(
+                            format!("Cannot replace existing file: {e}"),
+                            e,
+                        )
                     })?;
                     std::fs::rename(temp_file_path, &final_file_path).map_err(|e| {
                         log::error!(
@@ -177,7 +184,10 @@ impl RuStoreDownloader {
                             final_file_path,
                             e
                         );
-                        DomainError::FileSystemError(format!("Cannot rename temporary file: {e}"))
+                        RepositoryError::file_system(
+                            format!("Cannot rename temporary file: {e}"),
+                            e,
+                        )
                     })?;
                 } else {
                     log::error!(
@@ -185,9 +195,10 @@ impl RuStoreDownloader {
                         final_file_path,
                         first_err
                     );
-                    return Err(DomainError::FileSystemError(format!(
-                        "Cannot rename temporary file: {first_err}"
-                    )));
+                    return Err(RepositoryError::file_system(
+                        format!("Cannot rename temporary file: {first_err}"),
+                        first_err,
+                    ));
                 }
             }
         }
