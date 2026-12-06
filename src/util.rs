@@ -462,6 +462,24 @@ mod tests {
     }
 
     #[test]
+    fn validate_zip_file_rejects_leading_backslash() {
+        let dir = std::env::temp_dir();
+        let zip_path = dir.join("test_evil_zip_leading_backslash.zip");
+        make_zip(&zip_path, &["\\evil.bin"]);
+
+        let result = validate_zip_file(zip_path.to_str().unwrap());
+        assert!(result.is_err());
+        match result.unwrap_err() {
+            DomainError::ValidationError(msg) => {
+                assert!(msg.contains("\\evil.bin"), "unexpected message: {}", msg);
+            }
+            other => panic!("Expected ValidationError, got: {:?}", other),
+        }
+
+        std::fs::remove_file(&zip_path).ok();
+    }
+
+    #[test]
     fn test_validate_zip_file_nonexistent() {
         let result = validate_zip_file("/nonexistent/file.zip");
         assert!(result.is_err());
