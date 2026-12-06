@@ -1207,11 +1207,8 @@ mod tests {
         // A valid APK (AndroidManifest.xml + classes.dex) that additionally
         // embeds assets/payload.apk must be finalized as-is: the nested
         // payload must NOT be extracted to disk.
-        let apk = make_container_zip_bytes(&[
-            "AndroidManifest.xml",
-            "classes.dex",
-            "assets/payload.apk",
-        ]);
+        let apk =
+            make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex", "assets/payload.apk"]);
 
         let base_url = spawn_test_server(move |request| {
             if request.starts_with("GET /file") {
@@ -1243,7 +1240,12 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(entries.len(), 1, "expected a single file, got {:?}", entries);
+        assert_eq!(
+            entries.len(),
+            1,
+            "expected a single file, got {:?}",
+            entries
+        );
         assert!(
             !download_dir.join("payload.apk").exists(),
             "nested payload.apk must not be extracted"
