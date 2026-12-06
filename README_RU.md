@@ -169,7 +169,7 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # или напрямую
 ```
 
-Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
+Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.5.0_linux-x86_64.tar.gz`.
 
 Релизные бинарники стрипаются через `[profile.release] strip = true` в `Cargo.toml`.
 

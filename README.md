@@ -169,7 +169,7 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # or directly
 ```
 
-Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.4.0_linux-x86_64.tar.gz`.
+Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.5.0_linux-x86_64.tar.gz`.
 
 Release binaries are stripped via `[profile.release] strip = true` in `Cargo.toml`.
 
