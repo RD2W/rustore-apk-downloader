@@ -253,11 +253,16 @@ impl Config {
     }
 }
 
+fn placeholder_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\{([^{}]*)}").expect("static regex"))
+}
+
 /// Checks that a file name template contains only known placeholders and is a
 /// plain file name: no path separators, no parent-directory traversal, no
 /// absolute path, and no Windows-reserved base name.
 pub fn validate_template(template: &str) -> Result<(), ConfigError> {
-    let re = regex::Regex::new(r"\{([^{}]*)}").expect("static regex");
+    let re = placeholder_regex();
     for cap in re.captures_iter(template) {
         let name = &cap[1];
         if !ALLOWED_PLACEHOLDERS.contains(&name) {
@@ -323,11 +328,15 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
 /// Substituted values are sanitized so the result cannot escape the
 /// download directory or contain characters invalid on Windows.
 pub fn render_file_name(template: &str, app: &crate::domain::AppInfo) -> String {
-    let rendered = template
-        .replace("{package}", &sanitize_component(&app.package_name))
-        .replace("{version}", &sanitize_component(&app.version_name))
-        .replace("{version_code}", &app.version_code.to_string())
-        .replace("{app_name}", &sanitize_component(&app.app_name));
+    let rendered = placeholder_regex()
+        .replace_all(template, |caps: &regex::Captures<'_>| match &caps[1] {
+            "package" => sanitize_component(&app.package_name),
+            "version" => sanitize_component(&app.version_name),
+            "version_code" => app.version_code.to_string(),
+            "app_name" => sanitize_component(&app.app_name),
+            _ => caps[0].to_string(),
+        })
+        .into_owned();
 
     if rendered.to_lowercase().ends_with(".apk") {
         rendered
@@ -692,6 +701,14 @@ read_timeout_secs = 0
     fn test_render_file_name_appends_apk_extension() {
         let name = render_file_name("{package}", &mock_app());
         assert_eq!(name, "com.example.app.apk");
+    }
+
+    #[test]
+    fn render_file_name_does_not_resubstitute_placeholders() {
+        let mut app = mock_app();
+        app.version_name = "{app_name}".to_string();
+        app.app_name = "RealName".to_string();
+        assert_eq!(render_file_name("{version}.apk", &app), "{app_name}.apk");
     }
 
     #[test]
