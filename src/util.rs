@@ -255,6 +255,17 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn validate_package_name_rejects_unicode() {
+        // The allowed grammar is ASCII-only ([a-zA-Z_0-9.], no leading digit).
+        // A Cyrillic package segment must be rejected.
+        let result = validate_package_name("com.пример.app");
+        match result {
+            Err(DomainError::InvalidPackageName(_)) => {}
+            other => panic!("expected InvalidPackageName, got: {:?}", other),
+        }
+    }
+
     // ===== clean_windows_path tests =====
 
     #[test]
@@ -312,6 +323,27 @@ mod tests {
     fn test_is_zip_file_with_nonexistent_file() {
         let result = is_zip_file("/nonexistent/file.zip");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn is_zip_file_rejects_short_file() {
+        // The magic-number check reads 4 bytes; a shorter file cannot satisfy
+        // the read and must surface as a FileSystemError rather than a false
+        // "not a zip" Ok(false).
+        let dir = std::env::temp_dir();
+        let zip_path = dir.join("test_short_file.bin");
+        {
+            let mut file = File::create(&zip_path).unwrap();
+            file.write_all(&[0x50, 0x4B]).unwrap();
+        }
+
+        let result = is_zip_file(zip_path.to_str().unwrap());
+        match result {
+            Err(DomainError::FileSystemError(_)) => {}
+            other => panic!("expected FileSystemError, got: {:?}", other),
+        }
+
+        std::fs::remove_file(&zip_path).ok();
     }
 
     // ===== calculate_file_hash tests =====
@@ -417,6 +449,21 @@ mod tests {
         assert!(!result.unwrap());
 
         std::fs::remove_dir_all(&dir_path).ok();
+    }
+
+    #[test]
+    fn is_valid_apk_file_rejects_wrong_case_manifest() {
+        // The manifest match is exact case ("AndroidManifest.xml"), so an entry
+        // with a wrong-cased name must not count as an APK.
+        let dir = std::env::temp_dir();
+        let apk_path = dir.join("test_wrong_case_manifest.apk");
+        make_zip(&apk_path, &["androidmanifest.xml", "classes.dex"]);
+
+        let result = is_valid_apk_file(apk_path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+
+        std::fs::remove_file(&apk_path).ok();
     }
 
     // ===== validate_zip_file tests =====

@@ -2180,4 +2180,225 @@ mod tests {
 
         std::fs::remove_dir_all(&parent).unwrap();
     }
+
+    #[test]
+    fn new_rejects_invalid_rustore_ver_code_header() {
+        // A newline is not a legal HTTP header value, so the configured ver
+        // code "1000\n" must be rejected at construction time.
+        let mut config = crate::config::Config::default();
+        config.api.rustore_ver_code = "1000\n".to_string();
+
+        let result = RuStoreDownloader::new(&config);
+        match result {
+            Err(DomainError::ValidationError(_)) => {}
+            Err(e) => panic!("expected ValidationError, got: {:?}", e),
+            Ok(_) => panic!("expected an error, got Ok"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_app_info_non_200_returns_api_error() {
+        // A non-success overallInfo response must surface as an ApiError whose
+        // message names the HTTP status code.
+        let base_url = spawn_test_server(|request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((404, b"not found".to_vec()))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let result = downloader.get_app_info("ru.example.app").await;
+        match result {
+            Err(DomainError::ApiError(msg)) => {
+                assert!(msg.contains("404"), "unexpected message: {}", msg);
+            }
+            other => panic!("expected ApiError, got: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn download_401_returns_unauthorized_error() {
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((200, download_link_json(&format!("{}/file", base), 1)))
+            } else if request.starts_with("GET /file") {
+                Some((401, Vec::new()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-401");
+        let download_dir = parent.join("download");
+        let info = test_app_info("ru.example.app", "1.0.0");
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+
+        match result {
+            Err(DomainError::DownloadError(msg)) => {
+                assert!(msg.contains("Unauthorized"), "unexpected message: {}", msg);
+            }
+            other => panic!("expected DownloadError, got: {:?}", other),
+        }
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_succeeds_when_expected_size_is_zero() {
+        // An unknown artifact size (0) falls back to the hard cap, so a valid
+        // APK advertised with size 0 must still download and finalize.
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((200, download_link_json(&format!("{}/file", base), 0)))
+            } else if request.starts_with("GET /file") {
+                Some((200, apk.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-size-zero");
+        let download_dir = parent.join("download");
+        let info = test_app_info("ru.example.app", "1.0.0");
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(
+            result.is_ok(),
+            "unknown-size download must succeed: {:?}",
+            result
+        );
+        let final_path = result.unwrap();
+        assert!(
+            util::is_valid_apk_file(&final_path).unwrap(),
+            "finalized file must be a valid APK"
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_timeout_aborts_stalled_body() {
+        // A server that writes a response head announcing a body then goes
+        // silent must be aborted by the configured read timeout rather than
+        // hanging. The download-link handshake completes normally; only the
+        // body download (/file) stalls. The outer tokio::time::timeout is a
+        // safety guard so a regression never hangs the whole test run.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = match listener.accept().await {
+                    Ok(conn) => conn,
+                    Err(_) => break,
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let mut nread = 0;
+                    loop {
+                        match socket.read(&mut buf[nread..]).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                nread += n;
+                                if buf[..nread].windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf[..nread]);
+
+                    if head.starts_with("GET /file ") {
+                        // Announce a body but never send it; keep the socket open.
+                        let _ = socket
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: keep-alive\r\n\r\n",
+                            )
+                            .await;
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    } else if head.starts_with("POST /v3/showcase/apps/download-link") {
+                        let body = download_link_json(&format!("http://{}/file", addr), 100);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.write_all(&body).await;
+                    } else {
+                        let _ = socket
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let base_url = format!("http://{}", addr);
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        config.network.read_timeout_secs = 1;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-read-timeout");
+        let download_dir = parent.join("download");
+        let info = test_app_info("ru.example.app", "1.0.0");
+
+        let within = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            downloader.download_app(&info, download_dir.to_str().unwrap()),
+        )
+        .await;
+
+        let result = within.expect("stalled body must abort via read timeout, not hang");
+        assert!(
+            result.is_err(),
+            "stalled body must fail the download: {:?}",
+            result
+        );
+        match result {
+            Err(DomainError::DownloadError(msg)) => {
+                assert!(
+                    msg.starts_with("Error reading download stream"),
+                    "unexpected error message: {}",
+                    msg
+                );
+            }
+            other => panic!("expected DownloadError, got: {:?}", other),
+        }
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
 }
