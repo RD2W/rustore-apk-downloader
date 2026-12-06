@@ -179,8 +179,8 @@ fn download_size_limit(expected: u64) -> u64 {
 /// `create_new(true)` never truncates an existing file and never follows a
 /// symlink, so a pre-created symlink at a predicted temp path cannot redirect
 /// the write to an attacker-chosen target.
-async fn create_temp_file(path: &str) -> Result<tokio::fs::File, DomainError> {
-    tokio::fs::OpenOptions::new()
+async fn create_temp_file(path: &str) -> Result<fs::File, DomainError> {
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
