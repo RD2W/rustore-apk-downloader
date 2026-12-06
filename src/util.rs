@@ -179,6 +179,7 @@ pub fn clean_windows_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::fs::File;
     use std::io::Write;
 
@@ -263,6 +264,17 @@ mod tests {
         match result {
             Err(DomainError::InvalidPackageName(_)) => {}
             other => panic!("expected InvalidPackageName, got: {:?}", other),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn validate_package_name_ok_implies_no_traversal(s in ".*") {
+            if let Ok(()) = validate_package_name(&s) {
+                prop_assert!(!s.contains(".."));
+                prop_assert!(!s.contains('/'));
+                prop_assert!(!s.contains('\\'));
+            }
         }
     }
 

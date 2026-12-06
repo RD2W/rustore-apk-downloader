@@ -421,6 +421,7 @@ pub(crate) fn sanitize_component(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn write_temp_config(name: &str, content: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(name);
@@ -877,5 +878,48 @@ read_timeout_secs = 0
         assert_eq!(sanitize_component("con"), "_con");
         assert_eq!(sanitize_component("com1.txt"), "_com1.txt");
         assert_eq!(sanitize_component("console"), "console"); // not reserved
+    }
+
+    proptest! {
+        #[test]
+        fn sanitize_component_never_emits_forbidden_chars(s in ".*") {
+            let out = sanitize_component(&s);
+            prop_assert!(!out.contains(['/', '\\', ':', '"', '*', '?', '<', '>', '|']));
+            prop_assert!(!out.contains(".."));
+            prop_assert!(!out.ends_with('.') && !out.ends_with(' '));
+            prop_assert!(!out.chars().any(|c| c.is_control()));
+        }
+
+        #[test]
+        fn render_file_name_stays_safe_and_apk_suffixed(
+            package in ".*",
+            version in ".*",
+            app_name in ".*",
+            version_code in any::<i64>(),
+        ) {
+            let app = crate::domain::AppInfo {
+                app_id: 0,
+                app_name,
+                package_name: package,
+                version_name: version,
+                version_code,
+                short_description: String::new(),
+                file_size: 0,
+                min_sdk_version: 0,
+                max_sdk_version: 0,
+                target_sdk_version: 0,
+                icon_url: String::new(),
+                integration_type: String::new(),
+                rating: None,
+                whats_new: None,
+                age_restriction: None,
+                app_ver_updated_at: None,
+                signature: None,
+            };
+            let out = render_file_name("{package}-{version}-{app_name}.apk", &app);
+            prop_assert!(!out.contains(['/', '\\']));
+            prop_assert!(!out.contains(".."));
+            prop_assert!(out.to_lowercase().ends_with(".apk"));
+        }
     }
 }

@@ -782,6 +782,7 @@ impl AppRepository for RuStoreDownloader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -2400,5 +2401,18 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    proptest! {
+        #[test]
+        fn extract_size_limit_is_monotone_and_capped(n in 0u64..=u64::MAX) {
+            let cap = extract_size_limit(0);
+            let limit = extract_size_limit(n);
+            prop_assert!(limit <= cap);
+            if n > 0 {
+                prop_assert!(limit >= n.min(cap));
+            }
+            prop_assert!(limit >= extract_size_limit(n / 2));
+        }
     }
 }
