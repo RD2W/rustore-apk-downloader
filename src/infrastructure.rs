@@ -528,8 +528,22 @@ impl AppRepository for RuStoreDownloader {
         let file_hash = util::calculate_file_hash(&temp_file_path).await?;
         log::info!("Downloaded file SHA-256 hash: {}", file_hash);
 
-        // Check if the downloaded file is a ZIP archive
-        log::info!("Checking if downloaded file is a ZIP archive");
+        // APK-first: if the downloaded file is itself a valid APK (contains
+        // AndroidManifest.xml + classes.dex), finalize it directly. A valid
+        // APK may legitimately embed another .apk in its assets, so this must
+        // be checked before treating the file as a container.
+        if util::is_valid_apk_file(&temp_file_path)? {
+            log::info!("Downloaded file is a valid APK, finalizing...");
+            return self.finalize_apk(
+                &temp_file_path,
+                &sanitized_download_path,
+                app_info,
+                &mut temp_guard,
+            );
+        }
+
+        // Otherwise, a ZIP archive is treated as a container that holds
+        // exactly one APK to extract.
         if util::is_zip_file(&temp_file_path)? {
             log::info!("Downloaded file is a ZIP archive, extracting APK...");
 
@@ -564,21 +578,18 @@ impl AppRepository for RuStoreDownloader {
             }
 
             if apk_files.is_empty() {
-                if util::is_valid_apk_file(&temp_file_path)? {
-                    log::info!("ZIP file itself is a valid APK, renaming...");
-                    return self.finalize_apk(
-                        &temp_file_path,
-                        &sanitized_download_path,
-                        app_info,
-                        &mut temp_guard,
-                    );
-                }
                 return Err(DomainError::DownloadError(
                     "No APK file found inside the ZIP archive".to_string(),
                 ));
             }
 
-            // Take the first APK file found
+            if apk_files.len() > 1 {
+                return Err(DomainError::ValidationError(
+                    "ZIP archive contains multiple APK files; expected exactly one".to_string(),
+                ));
+            }
+
+            // Take the single APK file found
             let apk_filename = &apk_files[0];
 
             // Check for dangerous file paths
@@ -642,21 +653,11 @@ impl AppRepository for RuStoreDownloader {
 
             Ok(util::clean_windows_path(&extracted_apk_path))
         } else {
-            log::info!("Downloaded file is not a ZIP archive, checking if it's a valid APK");
-
-            if !util::is_valid_apk_file(&temp_file_path)? {
-                return Err(DomainError::ValidationError(format!(
-                    "Downloaded file is not a valid APK: {}",
-                    temp_file_path
-                )));
-            }
-
-            self.finalize_apk(
-                &temp_file_path,
-                &sanitized_download_path,
-                app_info,
-                &mut temp_guard,
-            )
+            log::info!("Downloaded file is neither a valid APK nor a ZIP archive");
+            Err(DomainError::ValidationError(format!(
+                "Downloaded file is not a valid APK: {}",
+                temp_file_path
+            )))
         }
     }
 }
@@ -1174,6 +1175,116 @@ mod tests {
             vec![std::ffi::OsString::from("download")],
             "parent must contain only the download dir"
         );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn apk_with_nested_apk_is_not_extracted() {
+        // A valid APK (AndroidManifest.xml + classes.dex) that additionally
+        // embeds assets/payload.apk must be finalized as-is: the nested
+        // payload must NOT be extracted to disk.
+        let apk = make_container_zip_bytes(&[
+            "AndroidManifest.xml",
+            "classes.dex",
+            "assets/payload.apk",
+        ]);
+
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /file") {
+                Some((200, apk.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url.clone();
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-nested-apk");
+        let download_dir = parent.join("download");
+
+        let mut info = test_app_info("ru.example.app", "1.0.0");
+        info.download_url = Some(format!("{}/file", base_url));
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(result.is_ok(), "download should succeed: {:?}", result);
+        let final_path = result.unwrap();
+
+        // Only the finalized APK may exist; nothing nested may be extracted.
+        let entries: Vec<_> = std::fs::read_dir(&download_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "expected a single file, got {:?}", entries);
+        assert!(
+            !download_dir.join("payload.apk").exists(),
+            "nested payload.apk must not be extracted"
+        );
+        assert!(
+            !download_dir.join("assets").exists(),
+            "nested assets/ must not be extracted"
+        );
+
+        // The finalized file is the ORIGINAL APK: it must still contain the
+        // nested payload entry (proving it was renamed, not extracted).
+        let final_file = std::fs::File::open(&final_path).unwrap();
+        let archive = zip::ZipArchive::new(final_file).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .filter_map(Result::ok)
+            .map(|name| name.into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "assets/payload.apk"),
+            "finalized APK must still contain the nested payload, got {:?}",
+            names
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn container_zip_with_two_apks_returns_error() {
+        // A ZIP container that is NOT itself an APK (no AndroidManifest.xml /
+        // classes.dex) but contains TWO .apk entries is ambiguous and must be
+        // rejected rather than silently picking one.
+        let container = make_container_zip_bytes(&["app1.apk", "app2.apk"]);
+
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /file") {
+                Some((200, container.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url.clone();
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-two-apks");
+        let download_dir = parent.join("download");
+
+        let mut info = test_app_info("ru.example.app", "1.0.0");
+        info.download_url = Some(format!("{}/file", base_url));
+
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+
+        assert!(result.is_err(), "two-APK container must be rejected");
+        match result.unwrap_err() {
+            DomainError::ValidationError(msg) => {
+                assert!(msg.contains("multiple APK"), "unexpected message: {}", msg);
+            }
+            other => panic!("expected ValidationError, got: {:?}", other),
+        }
 
         std::fs::remove_dir_all(&parent).unwrap();
     }
