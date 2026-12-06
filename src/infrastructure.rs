@@ -542,9 +542,9 @@ impl AppRepository for RuStoreDownloader {
             )));
         }
 
-        // Calculate file hash for integrity check
+        // Calculate a SHA-256 fingerprint of the downloaded file for debug logging.
         let file_hash = util::calculate_file_hash(&temp_file_path).await?;
-        log::info!("Downloaded file SHA-256 hash: {}", file_hash);
+        log::debug!("Downloaded file SHA-256 fingerprint: {}", file_hash);
 
         // APK-first: if the downloaded file is itself a valid APK (contains
         // AndroidManifest.xml + classes.dex), finalize it directly. A valid

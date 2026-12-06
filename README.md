@@ -9,7 +9,7 @@ A Rust CLI for downloading APK files from RuStore.ru and querying app metadata.
 - External source detection — `--info` shows when an app is loaded from third-parties and cannot be downloaded directly
 - Device profile emulation via `[device]` in config.toml — choose ABI, DPI, SDK version, locale, mobile services
 - JSON output for scripting and automation
-- SHA-256 file integrity verification
+- Calculates and logs a SHA-256 fingerprint of the downloaded file (debug level, informational only)
 - Automatic temp file cleanup on errors
 - Path sanitization against traversal attacks
 - OS-native TLS certificate verification (Windows, Linux, macOS)
