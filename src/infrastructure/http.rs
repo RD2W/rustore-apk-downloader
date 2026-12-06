@@ -1,5 +1,5 @@
 use crate::application::{AppArtifactSource, AppMetadataSource};
-use crate::domain::{AppInfo, DomainError, PackageName};
+use crate::domain::{AppInfo, DomainError, PackageName, Rating};
 use crate::util;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -182,7 +182,7 @@ impl AppMetadataSource for RuStoreDownloader {
 
         // Defense-in-depth: the API response is untrusted, so reject a package
         // name that could be used to build a path outside the download dir.
-        let package_name = crate::domain::PackageName::parse(&body.package_name)
+        let package_name = PackageName::parse(&body.package_name)
             .map_err(|e| DomainError::ApiError(e.to_string()))?;
 
         log::info!(
@@ -216,7 +216,7 @@ impl AppMetadataSource for RuStoreDownloader {
             target_sdk_version: body.target_sdk_version,
             icon_url: body.icon_url,
             integration_type,
-            rating: body.rating.map(|r| crate::domain::Rating {
+            rating: body.rating.map(|r| Rating {
                 average: r.average.unwrap_or_default(),
                 votes: r.votes.unwrap_or_default(),
             }),
