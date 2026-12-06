@@ -236,6 +236,16 @@ pub struct RuStoreDownloader {
     device_config: crate::config::DeviceConfig,
 }
 
+/// Maps the configured request timeout (seconds) to a `Duration`.
+fn request_timeout(config: &crate::config::Config) -> std::time::Duration {
+    std::time::Duration::from_secs(config.network.request_timeout_secs)
+}
+
+/// Maps the configured read timeout (seconds) to a `Duration`.
+fn read_timeout(config: &crate::config::Config) -> std::time::Duration {
+    std::time::Duration::from_secs(config.network.read_timeout_secs)
+}
+
 impl RuStoreDownloader {
     /// Creates a new instance of the downloader configured via Config.
     pub fn new(config: &crate::config::Config) -> Result<Self, DomainError> {
@@ -248,12 +258,8 @@ impl RuStoreDownloader {
         headers.insert(HEADER_RUSTORE_VER_CODE, ver_code);
 
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(
-                config.network.request_timeout_secs,
-            ))
-            .read_timeout(std::time::Duration::from_secs(
-                config.network.read_timeout_secs,
-            ))
+            .timeout(request_timeout(config))
+            .read_timeout(read_timeout(config))
             .default_headers(headers)
             .build()
             .map_err(|e| {
@@ -781,6 +787,17 @@ mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn network_timeouts_map_from_config() {
+        let mut config = crate::config::Config::default();
+        assert_eq!(request_timeout(&config), std::time::Duration::from_secs(30));
+        assert_eq!(read_timeout(&config), std::time::Duration::from_secs(60));
+        config.network.request_timeout_secs = 45;
+        config.network.read_timeout_secs = 15;
+        assert_eq!(request_timeout(&config), std::time::Duration::from_secs(45));
+        assert_eq!(read_timeout(&config), std::time::Duration::from_secs(15));
+    }
 
     /// Spawns a fake HTTP server bound to a random loopback port.
     ///
