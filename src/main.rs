@@ -59,7 +59,10 @@ async fn run(action: cli::Action, config_path: Option<&str>) -> Result<()> {
         }
         cli::Action::JsonInfo(_) => {
             let info = app_service.get_app_info(&package).await?;
-            println!("{}", serde_json::to_string_pretty(&info).unwrap());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&info).expect("AppInfo serialization cannot fail")
+            );
         }
         cli::Action::Download { path, .. } => {
             let path = path.unwrap_or_else(|| config.download.default_path.clone());

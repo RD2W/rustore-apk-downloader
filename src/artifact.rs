@@ -49,6 +49,14 @@ pub(crate) fn validate_zip_file(zip_path: &str) -> Result<(), RepositoryError> {
 }
 
 /// Checks if a file is a valid APK file (by content, not extension).
+///
+/// Returns `Ok(false)` for anything that is not a valid APK — including a
+/// missing file, a non-file path, unparseable/non-ZIP content, and an archive
+/// that lacks `AndroidManifest.xml` or `classes.dex`. An unreadable ZIP that
+/// cannot be parsed is *not* an error here: it simply counts as "not a valid
+/// APK". Callers that need a strict, failing result for corrupt archives
+/// should use [`validate_zip_file`] instead, which surfaces parse failures as
+/// an error.
 pub fn is_valid_apk_file(file_path: &str) -> Result<bool, RepositoryError> {
     let path = Path::new(file_path);
     if !path.exists() {

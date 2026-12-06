@@ -77,14 +77,18 @@ base_url = "https://backapi.rustore.ru"
 rustore_ver_code = "1000"
 
 [network]
+# request_timeout_secs: общий лимит для запросов к API метаданных
 request_timeout_secs = 30
+# download_timeout_secs: общий лимит на всё скачивание файла
 download_timeout_secs = 300
+# read_timeout_secs: межбайтовый таймаут бездействия при чтении потока
 read_timeout_secs = 60
 
 [download]
 default_path = "./downloads"
 # Плейсхолдеры: {package}, {version}, {version_code}, {app_name}
-# Только имя файла — без путей и разделителей каталогов
+# Только имя файла — без путей и разделителей каталогов;
+# последовательность ".." (переход в родительский каталог) запрещена.
 file_name_template = "{package}-{version}.apk"
 
 [device]

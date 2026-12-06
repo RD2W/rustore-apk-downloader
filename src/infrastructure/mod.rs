@@ -443,4 +443,28 @@ mod tests {
         assert_eq!(extract_size_limit(10), 100);
         assert_eq!(extract_size_limit(1000), 10_000);
     }
+
+    #[tokio::test]
+    async fn get_app_info_network_error_includes_package() {
+        use crate::application::AppMetadataSource;
+        use crate::domain::PackageName;
+
+        // Bind a loopback port, then drop the listener so the request is
+        // refused — a deterministic "unreachable server" network failure.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = format!("http://{}", addr);
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let package = PackageName::parse("ru.example.app").unwrap();
+
+        let err = downloader.get_app_info(&package).await.unwrap_err();
+        assert!(
+            err.to_string().contains("ru.example.app"),
+            "network error must include package name: {}",
+            err
+        );
+    }
 }

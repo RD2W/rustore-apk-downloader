@@ -156,12 +156,16 @@ impl AppMetadataSource for RuStoreDownloader {
             OVERALL_INFO_PATH,
             package_name.as_str()
         );
-        let response = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| RepositoryError::network(format!("Request failed: {}", e), e))?;
+        let response = self.client.get(&url).send().await.map_err(|e| {
+            RepositoryError::network(
+                format!(
+                    "Failed to get application info for package '{}': request failed: {}",
+                    package_name.as_str(),
+                    e
+                ),
+                e,
+            )
+        })?;
 
         let status_code = response.status();
         log::info!("Overall info request status: {}", status_code);
@@ -169,7 +173,8 @@ impl AppMetadataSource for RuStoreDownloader {
         if !status_code.is_success() {
             return Err(RepositoryError::Api {
                 message: format!(
-                    "Failed to get application info. Request returned status code: {}",
+                    "Failed to get application info for package '{}'. Request returned status code: {}",
+                    package_name.as_str(),
                     status_code
                 ),
                 source: None,
@@ -349,7 +354,16 @@ impl AppArtifactSource for RuStoreDownloader {
             .timeout(std::time::Duration::from_secs(self.download_timeout_secs))
             .send()
             .await
-            .map_err(|e| RepositoryError::network(format!("Download request failed: {}", e), e))?;
+            .map_err(|e| {
+                RepositoryError::network(
+                    format!(
+                        "Download request failed for '{}': {}",
+                        redacted_url(download_url),
+                        e
+                    ),
+                    e,
+                )
+            })?;
 
         let status = response.status();
         if !status.is_success() {

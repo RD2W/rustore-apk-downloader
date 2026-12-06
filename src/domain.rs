@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fmt;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Rating {
     pub average: f64,
     pub votes: u64,
@@ -13,7 +13,7 @@ impl fmt::Display for Rating {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AppInfo {
     pub app_id: i64,
     pub app_name: String,
@@ -76,7 +76,8 @@ impl PackageName {
     pub fn parse(value: &str) -> Result<Self, DomainError> {
         use std::sync::LazyLock;
         static PACKAGE_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$").unwrap()
+            regex::Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$")
+                .expect("static regex")
         });
 
         if value.is_empty() {

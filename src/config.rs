@@ -167,7 +167,6 @@ impl Config {
             .map_err(|e| ConfigError::ParseError(path.to_string(), e.to_string()))?;
 
         config.validate(path)?;
-        eprintln!("Loaded config from {}", path);
         Ok(config)
     }
 
