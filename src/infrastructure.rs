@@ -321,6 +321,12 @@ impl RuStoreDownloader {
             DomainError::ApiError(format!("Invalid download response format: {}", e))
         })?;
 
+        if dl.download_urls.len() > 1 {
+            return Err(DomainError::DownloadError(
+                "download link returned multiple URLs; expected exactly one".to_string(),
+            ));
+        }
+
         dl.download_urls
             .first()
             .map(|du| du.url.clone())
@@ -1139,6 +1145,46 @@ mod tests {
             info.download_url,
             Some("https://example.com/app.apk".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn multiple_download_urls_are_rejected() {
+        // One-URL policy: a download-link response advertising more than one URL
+        // is ambiguous and must be rejected rather than silently picking one.
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let body = serde_json::json!({
+                    "downloadUrls": [
+                        { "url": "https://example.com/app.apk", "size": 7 },
+                        { "url": "https://example.com/app-split.apk", "size": 7 }
+                    ]
+                })
+                .to_string()
+                .into_bytes();
+                Some((200, body))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let result = downloader.get_app_info("ru.example.app").await;
+        assert!(result.is_err(), "expected a multiple-URL error, got Ok");
+        match result.unwrap_err() {
+            DomainError::DownloadError(msg) => {
+                assert_eq!(
+                    msg,
+                    "download link returned multiple URLs; expected exactly one"
+                );
+            }
+            other => panic!("expected DownloadError, got: {:?}", other),
+        }
     }
 
     #[test]
