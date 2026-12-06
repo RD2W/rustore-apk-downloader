@@ -1201,15 +1201,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn temp_path_sanitizes_traversal_components() {
-        let app = test_app_info("../escape", "../../evil");
+    /// Asserts that `temp_path` for the given untrusted components stays within
+    /// `base` and yields a single, separator- and dot-dot-free `.tmp` name.
+    fn assert_temp_path_is_safe(package: &str, version: &str) {
+        let app = test_app_info(package, version);
         let base = std::path::Path::new("/downloads");
         let path = temp_path(base, &app);
 
         assert!(
             path.starts_with(base),
-            "temp path must stay within base: {}",
+            "temp path must stay within base for ({:?}, {:?}): {}",
+            package,
+            version,
             path.display()
         );
 
@@ -1220,18 +1223,46 @@ mod tests {
             .into_owned();
         assert!(
             !name.contains('/') && !name.contains('\\'),
-            "temp file name must not contain path separators: {}",
+            "temp file name must not contain separators for ({:?}, {:?}): {}",
+            package,
+            version,
             name
         );
         assert!(
             !name.contains(".."),
-            "temp file name must not contain dot-dot: {}",
+            "temp file name must not contain dot-dot for ({:?}, {:?}): {}",
+            package,
+            version,
             name
         );
         assert!(
             name.ends_with(".tmp"),
-            "temp file name must end with .tmp: {}",
+            "temp file name must end with .tmp for ({:?}, {:?}): {}",
+            package,
+            version,
             name
         );
+    }
+
+    #[test]
+    fn temp_path_sanitizes_traversal_components() {
+        // Each untrusted component is neutralized regardless of whether it
+        // appears in the package name or the version name.
+        let vectors = ["../escape", "/abs/path", "a/b", "a\\b", "../../evil"];
+        for vector in vectors {
+            assert_temp_path_is_safe(vector, "1.0.0");
+            assert_temp_path_is_safe("ru.example.app", vector);
+        }
+    }
+
+    #[test]
+    fn temp_path_is_unique_per_call() {
+        let app = test_app_info("ru.example.app", "1.0.0");
+        let base = std::path::Path::new("/downloads");
+
+        let first = temp_path(base, &app);
+        let second = temp_path(base, &app);
+
+        assert_ne!(first, second, "concurrent temp paths must not collide");
     }
 }
