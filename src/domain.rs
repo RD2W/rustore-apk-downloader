@@ -118,16 +118,6 @@ impl PackageName {
     }
 }
 
-/// Interface for application repository (to be implemented by infrastructure layer)
-pub trait AppRepository {
-    async fn get_app_info(&self, package_name: &str) -> Result<AppInfo, DomainError>;
-    async fn download_app(
-        &self,
-        app_info: &AppInfo,
-        download_path: &str,
-    ) -> Result<String, DomainError>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,7 +4,9 @@ mod http;
 mod transport;
 
 #[cfg(test)]
-use crate::domain::{AppInfo, AppRepository};
+use crate::application::AppDownloadService;
+#[cfg(test)]
+use crate::domain::{AppInfo, PackageName};
 use http::HEADER_RUSTORE_VER_CODE;
 #[cfg(test)]
 use http::{MAX_ERROR_BODY_BYTES, read_error_body, redacted_url};
@@ -14,7 +16,9 @@ use transport::{
 };
 use transport::{read_timeout, request_timeout};
 
-/// Implementation of AppRepository that interacts with RuStore API
+/// Implementation of RuStore API and artifact download. Implements the
+/// `application` ports [`AppMetadataSource`] and [`AppArtifactSource`].
+#[derive(Clone)]
 pub struct RuStoreDownloader {
     client: reqwest::Client,
     base_url: String,
@@ -87,6 +91,21 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use zip::ZipArchive;
+
+    /// Parses a package name for tests that exercise the validated port type.
+    fn pkg(name: &str) -> PackageName {
+        PackageName::parse(name).unwrap()
+    }
+
+    /// Wraps a configured downloader into the application service used by
+    /// `main` (metadata + artifact ports), so tests prove the application
+    /// drives the sequence end to end.
+    fn make_service(
+        config: &crate::config::Config,
+    ) -> AppDownloadService<RuStoreDownloader, RuStoreDownloader> {
+        let downloader = RuStoreDownloader::new(config).unwrap();
+        AppDownloadService::new(downloader.clone(), downloader)
+    }
 
     #[test]
     fn network_timeouts_map_from_config() {
@@ -367,9 +386,9 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
         config.api.rustore_ver_code = "1000".to_string();
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let _ = downloader.get_app_info("ru.example.app").await;
+        let _ = service.get_app_info(&pkg("ru.example.app")).await;
 
         let request = captured
             .lock()
@@ -392,9 +411,9 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
         config.api.rustore_ver_code = "9999".to_string();
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let _ = downloader.get_app_info("ru.example.app").await;
+        let _ = service.get_app_info(&pkg("ru.example.app")).await;
 
         let request = captured
             .lock()
@@ -451,9 +470,9 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
         assert_eq!(
             info.integration_type, "external.ru",
             "integration_type must fall back to aggregatorInfo.source when displayedSource is absent"
@@ -482,9 +501,9 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
         assert_eq!(
             info.integration_type, "aosp",
             "integration_type must fall back to displayedSource when the aggregator fields are null"
@@ -518,13 +537,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-multi-url");
         let download_dir = parent.join("download");
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        let result = downloader
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(result.is_err(), "expected a multiple-URL error, got Ok");
@@ -728,9 +747,9 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
         assert_eq!(info.package_name, "ru.example.app");
 
         assert_eq!(
@@ -749,13 +768,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-dl-link-once");
         let download_dir = parent.join("download");
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        let result = downloader
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(result.is_ok(), "download should succeed: {:?}", result);
@@ -780,7 +799,7 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-traversal");
         let download_dir = parent.join("download");
@@ -788,8 +807,8 @@ mod tests {
         // The overallInfo advertises version_name "../../evil". It must not be
         // validated as a package name, but the sanitizer in the download path
         // must scrub it so no file lands outside the download directory.
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        let result = downloader
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(
@@ -833,13 +852,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-tmpdir");
         let download_dir = parent.join("download");
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
-        let result = downloader
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(result.is_ok(), "download should succeed: {:?}", result);
@@ -899,12 +918,12 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-overwrite");
         let download_dir = parent.join("download");
 
-        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let info = service.get_app_info(&pkg("ru.example.app")).await.unwrap();
 
         // Pre-create the final file with stale content before re-downloading.
         let final_name =
@@ -913,7 +932,7 @@ mod tests {
         std::fs::create_dir_all(&download_dir).unwrap();
         std::fs::write(&final_path, b"old").unwrap();
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(
@@ -965,14 +984,14 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-size-mismatch");
         let download_dir = parent.join("download");
 
         let info = test_app_info("ru.example.app", "1.0.0");
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
 
@@ -1063,14 +1082,14 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-nested-apk");
         let download_dir = parent.join("download");
 
         let info = test_app_info("ru.example.app", "1.0.0");
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(result.is_ok(), "download should succeed: {:?}", result);
@@ -1124,14 +1143,14 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-two-apks");
         let download_dir = parent.join("download");
 
         let info = test_app_info("ru.example.app", "1.0.0");
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
 
@@ -1189,7 +1208,7 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-preserve");
         let download_dir = parent.join("download");
@@ -1197,7 +1216,7 @@ mod tests {
         let info = test_app_info("ru.example.app", "1.0.0");
 
         // 1) valid APK (direct) → finalizes an .apk in the download dir.
-        let first = downloader
+        let first = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(first.is_ok(), "first download should succeed: {:?}", first);
@@ -1206,7 +1225,7 @@ mod tests {
 
         // 2) broken container → extraction fails; the existing .apk must remain
         // byte-for-byte unchanged.
-        let second = downloader
+        let second = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(
@@ -1457,13 +1476,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-non200-body");
         let download_dir = parent.join("download");
 
         let info = test_app_info("ru.example.app", "1.0.0");
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
 
@@ -1511,9 +1530,9 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
-        let result = downloader.get_app_info("ru.example.app").await;
+        let result = service.get_app_info(&pkg("ru.example.app")).await;
         match result {
             Err(DomainError::ApiError(msg)) => {
                 assert!(msg.contains("404"), "unexpected message: {}", msg);
@@ -1541,13 +1560,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-401");
         let download_dir = parent.join("download");
         let info = test_app_info("ru.example.app", "1.0.0");
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
 
@@ -1583,13 +1602,13 @@ mod tests {
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-size-zero");
         let download_dir = parent.join("download");
         let info = test_app_info("ru.example.app", "1.0.0");
 
-        let result = downloader
+        let result = service
             .download_app(&info, download_dir.to_str().unwrap())
             .await;
         assert!(
@@ -1670,7 +1689,7 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
         config.network.read_timeout_secs = 1;
-        let downloader = RuStoreDownloader::new(&config).unwrap();
+        let service = make_service(&config);
 
         let parent = uniq_temp_dir("rustore-read-timeout");
         let download_dir = parent.join("download");
@@ -1678,7 +1697,7 @@ mod tests {
 
         let within = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            downloader.download_app(&info, download_dir.to_str().unwrap()),
+            service.download_app(&info, download_dir.to_str().unwrap()),
         )
         .await;
 

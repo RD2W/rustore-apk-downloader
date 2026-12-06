@@ -1,4 +1,5 @@
-use crate::domain::{AppInfo, AppRepository, DomainError};
+use crate::application::{AppArtifactSource, AppMetadataSource};
+use crate::domain::{AppInfo, DomainError, PackageName};
 use crate::util;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -140,73 +141,21 @@ pub(super) fn redacted_url(url: &str) -> &str {
     url.split_once('?').map(|(before, _)| before).unwrap_or(url)
 }
 
-impl RuStoreDownloader {
-    pub(super) async fn fetch_download_link(
-        &self,
-        app_id: i64,
-    ) -> Result<(String, u64), DomainError> {
-        let mobile_services = if self.device_config.mobile_services.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::to_value(&self.device_config.mobile_services).unwrap_or_default()
-        };
+impl AppMetadataSource for RuStoreDownloader {
+    /// Fetches app metadata. Purely a metadata read: it never requests a
+    /// download link.
+    async fn get_app_info(&self, package_name: &PackageName) -> Result<AppInfo, DomainError> {
+        log::info!(
+            "Attempting to get app info for package: {}",
+            package_name.as_str()
+        );
 
-        let download_response = self
-            .client
-            .post(format!("{}{}", self.base_url, DOWNLOAD_LINK_PATH))
-            .header("Content-Type", CONTENT_TYPE_JSON)
-            .json(&serde_json::json!({
-                "appId": app_id,
-                "firstInstall": true,
-                "mobileServices": mobile_services,
-                "supportedAbis": self.device_config.supported_abis,
-                "screenDensity": self.device_config.screen_density,
-                "supportedLocales": self.device_config.supported_locales,
-                "sdkVersion": self.device_config.sdk_version,
-                "withoutSplits": self.device_config.without_splits
-            }))
-            .send()
-            .await
-            .map_err(|e| {
-                DomainError::NetworkError(format!("Download link request failed: {}", e))
-            })?;
-
-        let download_status = download_response.status();
-        log::info!("Download link request status: {}", download_status);
-
-        if !download_status.is_success() {
-            return Err(DomainError::ApiError(format!(
-                "Failed to get application download link. HTTP {}",
-                download_status
-            )));
-        }
-
-        let dl: DownloadLinkResponse = download_response.json().await.map_err(|e| {
-            DomainError::ApiError(format!("Invalid download response format: {}", e))
-        })?;
-
-        if dl.download_urls.len() > 1 {
-            return Err(DomainError::DownloadError(
-                "download link returned multiple URLs; expected exactly one".to_string(),
-            ));
-        }
-
-        dl.download_urls
-            .first()
-            .map(|du| (du.url.clone(), du.size.unwrap_or_default()))
-            .ok_or_else(|| {
-                DomainError::DownloadUnavailable(
-                    "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
-                )
-            })
-    }
-}
-
-impl AppRepository for RuStoreDownloader {
-    async fn get_app_info(&self, package_name: &str) -> Result<AppInfo, DomainError> {
-        log::info!("Attempting to get app info for package: {}", package_name);
-
-        let url = format!("{}{}/{}", self.base_url, OVERALL_INFO_PATH, package_name);
+        let url = format!(
+            "{}{}/{}",
+            self.base_url,
+            OVERALL_INFO_PATH,
+            package_name.as_str()
+        );
         let response = self
             .client
             .get(&url)
@@ -277,11 +226,76 @@ impl AppRepository for RuStoreDownloader {
             signature: body.signature,
         })
     }
+}
 
-    async fn download_app(
+impl AppArtifactSource for RuStoreDownloader {
+    async fn fetch_download_link(&self, app_id: i64) -> Result<(String, u64), DomainError> {
+        let mobile_services = if self.device_config.mobile_services.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::to_value(&self.device_config.mobile_services).unwrap_or_default()
+        };
+
+        let download_response = self
+            .client
+            .post(format!("{}{}", self.base_url, DOWNLOAD_LINK_PATH))
+            .header("Content-Type", CONTENT_TYPE_JSON)
+            .json(&serde_json::json!({
+                "appId": app_id,
+                "firstInstall": true,
+                "mobileServices": mobile_services,
+                "supportedAbis": self.device_config.supported_abis,
+                "screenDensity": self.device_config.screen_density,
+                "supportedLocales": self.device_config.supported_locales,
+                "sdkVersion": self.device_config.sdk_version,
+                "withoutSplits": self.device_config.without_splits
+            }))
+            .send()
+            .await
+            .map_err(|e| {
+                DomainError::NetworkError(format!("Download link request failed: {}", e))
+            })?;
+
+        let download_status = download_response.status();
+        log::info!("Download link request status: {}", download_status);
+
+        if !download_status.is_success() {
+            return Err(DomainError::ApiError(format!(
+                "Failed to get application download link. HTTP {}",
+                download_status
+            )));
+        }
+
+        let dl: DownloadLinkResponse = download_response.json().await.map_err(|e| {
+            DomainError::ApiError(format!("Invalid download response format: {}", e))
+        })?;
+
+        if dl.download_urls.len() > 1 {
+            return Err(DomainError::DownloadError(
+                "download link returned multiple URLs; expected exactly one".to_string(),
+            ));
+        }
+
+        dl.download_urls
+            .first()
+            .map(|du| (du.url.clone(), du.size.unwrap_or_default()))
+            .ok_or_else(|| {
+                DomainError::DownloadUnavailable(
+                    "No downloadable APK found for this app. It may be loaded from an external source and require installation through the RuStore mobile app.".to_string(),
+                )
+            })
+    }
+
+    /// Downloads `download_url` (already obtained via [`fetch_download_link`])
+    /// to a temp file inside `download_path`, classifies it as an APK or a ZIP
+    /// container, extracts exactly one APK if needed, validates it, and
+    /// atomically renames it into place. Returns the final `.apk` path.
+    async fn download_to_temp(
         &self,
-        app_info: &AppInfo,
+        download_url: &str,
+        expected_size: u64,
         download_path: &str,
+        app_info: &AppInfo,
     ) -> Result<String, DomainError> {
         log::info!(
             "Starting download of application: {}",
@@ -318,13 +332,11 @@ impl AppRepository for RuStoreDownloader {
 
         log::info!("Temporary file path: {}", temp_file_path);
 
-        let (download_url, expected_size) = self.fetch_download_link(app_info.app_id).await?;
-
         // Download the file
-        log::info!("Downloading from: {}", redacted_url(&download_url));
+        log::info!("Downloading from: {}", redacted_url(download_url));
         let response = self
             .client
-            .get(&download_url)
+            .get(download_url)
             .timeout(std::time::Duration::from_secs(self.download_timeout_secs))
             .send()
             .await

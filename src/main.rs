@@ -28,30 +28,30 @@ async fn main() -> Result<()> {
         cli::Action::Download { package, .. } => package.clone(),
     };
 
-    domain::PackageName::parse(&pkg)?;
+    let package = domain::PackageName::parse(&pkg)?;
 
     let downloader = infrastructure::RuStoreDownloader::new(&config)?;
-    let app_service = application::AppDownloadService::new(downloader);
+    let app_service = application::AppDownloadService::new(downloader.clone(), downloader);
 
     match action {
         cli::Action::Info(_) => {
             println!("Fetching app info for {}...", pkg);
-            let info = app_service.get_app_info(&pkg).await?;
+            let info = app_service.get_app_info(&package).await?;
             println!();
             display::print_app_info(&info);
         }
         cli::Action::ApkVersion(_) => {
-            let info = app_service.get_app_info(&pkg).await?;
+            let info = app_service.get_app_info(&package).await?;
             println!("{} ({})", info.version_name, info.version_code);
         }
         cli::Action::JsonInfo(_) => {
-            let info = app_service.get_app_info(&pkg).await?;
+            let info = app_service.get_app_info(&package).await?;
             println!("{}", serde_json::to_string_pretty(&info).unwrap());
         }
         cli::Action::Download { path, .. } => {
             let path = path.unwrap_or_else(|| config.download.default_path.clone());
             println!("Fetching app info for {}...", pkg);
-            let info = app_service.get_app_info(&pkg).await?;
+            let info = app_service.get_app_info(&package).await?;
             println!();
             display::print_app_info(&info);
             println!();
