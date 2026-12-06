@@ -168,6 +168,36 @@ fn extract_size_limit(expected: u64) -> u64 {
 /// advertises. `expected == 0` (unknown size) falls back to this cap.
 const MAX_DOWNLOAD_CAP: u64 = 8 * 1024 * 1024 * 1024;
 
+/// Maximum number of bytes read from a non-success response body when building
+/// an error message, so a hostile or broken server cannot force unbounded
+/// memory allocation via its error page.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// Reads up to [`MAX_ERROR_BODY_BYTES`] bytes from `response` as lossy UTF-8,
+/// for inclusion in an error message. Never reads beyond the cap, so the memory
+/// consumed is bounded even if the server streams an unbounded error body.
+async fn read_error_body(response: reqwest::Response) -> String {
+    let mut stream = response.bytes_stream();
+    let mut bytes: Vec<u8> = Vec::with_capacity(MAX_ERROR_BODY_BYTES);
+    while bytes.len() < MAX_ERROR_BODY_BYTES {
+        match stream.next().await {
+            Some(Ok(chunk)) => {
+                let take = chunk.len().min(MAX_ERROR_BODY_BYTES - bytes.len());
+                bytes.extend_from_slice(&chunk[..take]);
+            }
+            Some(Err(e)) => return format!("<body read failed: {e}>"),
+            None => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Returns `url` with everything from the first `?` onward removed, so signed
+/// query parameters never leak into logs.
+fn redacted_url(url: &str) -> &str {
+    url.split_once('?').map(|(before, _)| before).unwrap_or(url)
+}
+
 /// Returns the maximum number of bytes the download stream may produce.
 /// `expected == 0` means "unknown" and falls back to the hard cap.
 fn download_size_limit(expected: u64) -> u64 {
@@ -361,7 +391,7 @@ impl RuStoreDownloader {
         let download_status = download_response.status();
         log::info!("Download link request status: {}", download_status);
 
-        if download_status != 200 {
+        if !download_status.is_success() {
             return Err(DomainError::ApiError(format!(
                 "Failed to get application download link. HTTP {}",
                 download_status
@@ -404,7 +434,7 @@ impl AppRepository for RuStoreDownloader {
         let status_code = response.status();
         log::info!("Overall info request status: {}", status_code);
 
-        if status_code != 200 {
+        if !status_code.is_success() {
             return Err(DomainError::ApiError(format!(
                 "Failed to get application info. Request returned status code: {}",
                 status_code
@@ -524,7 +554,7 @@ impl AppRepository for RuStoreDownloader {
         let (download_url, expected_size) = self.fetch_download_link(app_info.app_id).await?;
 
         // Download the file
-        log::info!("Downloading from: {}", download_url);
+        log::info!("Downloading from: {}", redacted_url(&download_url));
         let response = self
             .client
             .get(&download_url)
@@ -534,14 +564,14 @@ impl AppRepository for RuStoreDownloader {
             .map_err(|e| DomainError::NetworkError(format!("Download request failed: {}", e)))?;
 
         let status = response.status();
-        if status != 200 {
+        if !status.is_success() {
             return if status == 401 {
                 Err(DomainError::DownloadError(format!(
                     "Failed to download application. Unauthorized access. Request returned status code: {}",
                     status
                 )))
             } else {
-                let response_text = response.text().await.unwrap_or_default();
+                let response_text = read_error_body(response).await;
                 Err(DomainError::DownloadError(format!(
                     "Failed to download application. Request returned status code: {}, Response: {}",
                     status, response_text
@@ -1919,5 +1949,96 @@ mod tests {
                 .is_err(),
             "a file nested in a subdirectory must be rejected"
         );
+    }
+
+    #[test]
+    fn redacted_url_strips_query() {
+        assert_eq!(
+            redacted_url("https://cdn.example.com/a.apk?sig=secret&x=1"),
+            "https://cdn.example.com/a.apk"
+        );
+        assert_eq!(
+            redacted_url("https://cdn.example.com/a.apk"),
+            "https://cdn.example.com/a.apk"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_error_body_truncates_to_limit() {
+        // A server returning a body larger than the cap must be truncated to
+        // exactly MAX_ERROR_BODY_BYTES, bounding the memory consumed when a
+        // non-success response is turned into an error message.
+        let body = vec![b'a'; MAX_ERROR_BODY_BYTES + 1000];
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /oops") {
+                Some((200, body.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("{}/oops", base_url))
+            .send()
+            .await
+            .expect("request should be served");
+
+        let text = read_error_body(response).await;
+        assert_eq!(
+            text.len(),
+            MAX_ERROR_BODY_BYTES,
+            "error body must be truncated to the cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_non_200_includes_response_body() {
+        // A non-200 download response whose body exceeds the error-body cap
+        // must surface in the error message, truncated to the cap.
+        let error_body = "definitely not an apk".repeat(100);
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((
+                    200,
+                    download_link_json(&format!("{}/file", base), error_body.len() as u64),
+                ))
+            } else if request.starts_with("GET /file") {
+                Some((404, error_body.clone().into_bytes()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-non200-body");
+        let download_dir = parent.join("download");
+
+        let info = test_app_info("ru.example.app", "1.0.0");
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+
+        match result {
+            Err(DomainError::DownloadError(msg)) => {
+                assert!(
+                    msg.contains("definitely not an apk"),
+                    "error must include the response body, got: {}",
+                    msg
+                );
+            }
+            other => panic!("expected DownloadError, got: {:?}", other),
+        }
+
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 }
