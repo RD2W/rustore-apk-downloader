@@ -233,7 +233,9 @@ impl Config {
     }
 }
 
-/// Checks that a file name template contains only known placeholders.
+/// Checks that a file name template contains only known placeholders and is a
+/// plain file name: no path separators, no parent-directory traversal, no
+/// absolute path, and no Windows-reserved base name.
 pub fn validate_template(template: &str) -> Result<(), ConfigError> {
     let re = regex::Regex::new(r"\{([^{}]*)}").expect("static regex");
     for cap in re.captures_iter(template) {
@@ -248,6 +250,53 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
             ));
         }
     }
+
+    if template.trim().is_empty() {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must not be empty".to_string(),
+        ));
+    }
+
+    if template.contains('/') || template.contains('\\') {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must be a plain file name without path separators".to_string(),
+        ));
+    }
+
+    if template.contains("..") {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "parent directory sequence not allowed".to_string(),
+        ));
+    }
+
+    if std::path::Path::new(template).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::Prefix(_)
+        )
+    }) {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must not be an absolute path".to_string(),
+        ));
+    }
+
+    const WINDOWS_RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+        "LPT9",
+    ];
+    let stem_upper = template.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if WINDOWS_RESERVED.contains(&stem_upper.as_str()) {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template uses a Windows-reserved name".to_string(),
+        ));
+    }
+
     Ok(())
 }
 
@@ -523,6 +572,63 @@ mobile_services = ["GMS", "NOKIA"]
             "message must list allowed placeholders: {}",
             msg
         );
+    }
+
+    #[test]
+    fn rejects_template_with_parent_dir() {
+        assert!(matches!(
+            validate_template("../{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_template_with_absolute_path() {
+        assert!(matches!(
+            validate_template("/tmp/{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_template_with_separator() {
+        assert!(matches!(
+            validate_template("sub/{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("sub\\{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_template_with_windows_reserved() {
+        assert!(matches!(
+            validate_template("CON.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("NUL"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_blank_template() {
+        assert!(matches!(
+            validate_template(""),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("   "),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn accepts_plain_placeholders() {
+        assert!(validate_template("{package}-{version}.apk").is_ok());
     }
 
     #[test]

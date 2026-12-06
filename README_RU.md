@@ -83,6 +83,7 @@ download_timeout_secs = 300
 [download]
 default_path = "./downloads"
 # Плейсхолдеры: {package}, {version}, {version_code}, {app_name}
+# Только имя файла — без путей и разделителей каталогов
 file_name_template = "{package}-{version}.apk"
 
 [device]

@@ -83,6 +83,7 @@ download_timeout_secs = 300
 [download]
 default_path = "./downloads"
 # Placeholders: {package}, {version}, {version_code}, {app_name}
+# File name only — no directory paths or path separators allowed
 file_name_template = "{package}-{version}.apk"
 
 [device]
