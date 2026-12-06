@@ -268,7 +268,7 @@ pub fn render_file_name(template: &str, app: &crate::domain::AppInfo) -> String 
     }
 }
 
-fn sanitize_component(value: &str) -> String {
+pub(crate) fn sanitize_component(value: &str) -> String {
     let mut result: String = value
         .chars()
         .map(|c| match c {
@@ -280,6 +280,14 @@ fn sanitize_component(value: &str) -> String {
 
     while result.contains("..") {
         result = result.replace("..", "_");
+    }
+
+    // Windows forbids file names that end in a dot or space; collapse any
+    // trailing run of them into a single underscore.
+    if result.ends_with('.') || result.ends_with(' ') {
+        let trimmed_len = result.trim_end_matches(['.', ' ']).len();
+        result.truncate(trimmed_len);
+        result.push('_');
     }
 
     result
@@ -548,5 +556,12 @@ mobile_services = ["GMS", "NOKIA"]
         let name = render_file_name("{package}-{version}.apk", &app);
         assert!(!name.contains(".."), "dot-dot must be removed: {}", name);
         assert!(!name.contains('/'), "slash must be removed: {}", name);
+    }
+
+    #[test]
+    fn test_sanitize_component_replaces_trailing_dot_and_space() {
+        assert_eq!(sanitize_component("com.example."), "com.example_");
+        assert_eq!(sanitize_component("app "), "app_");
+        assert_eq!(sanitize_component("app.  "), "app_");
     }
 }

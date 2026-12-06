@@ -2,6 +2,7 @@ use crate::domain::{AppInfo, AppRepository, DomainError};
 use crate::util;
 use futures_util::StreamExt;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 use zip::ZipArchive;
@@ -132,6 +133,25 @@ const OVERALL_INFO_PATH: &str = "/applicationData/overallInfo";
 
 /// API path: requests a download link with device-specific parameters.
 const DOWNLOAD_LINK_PATH: &str = "/v3/showcase/apps/download-link";
+
+/// Builds a sanitized temporary file path within `base` for `app`.
+///
+/// `package_name` and `version_name` come from the API response and are
+/// untrusted, so each is sanitized via `config::sanitize_component` before
+/// being joined to `base`. A process id + monotonic counter suffix keeps
+/// concurrent runs from colliding.
+fn temp_path(base: &std::path::Path, app: &AppInfo) -> std::path::PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = format!(
+        "{}-{}-{}-{}.tmp",
+        crate::config::sanitize_component(&app.package_name),
+        crate::config::sanitize_component(&app.version_name),
+        std::process::id(),
+        n
+    );
+    base.join(name)
+}
 
 /// Implementation of AppRepository that interacts with RuStore API
 pub struct RuStoreDownloader {
@@ -325,6 +345,11 @@ impl AppRepository for RuStoreDownloader {
 
         let body = info.body;
 
+        // Defense-in-depth: the API response is untrusted, so reject a package
+        // name that could be used to build a path outside the download dir.
+        util::validate_package_name(&body.package_name)
+            .map_err(|e| DomainError::ApiError(e.to_string()))?;
+
         log::info!(
             "Successfully found app: {}, version: {}, company: {}",
             body.package_name,
@@ -410,12 +435,11 @@ impl AppRepository for RuStoreDownloader {
             sanitized_download_path
         );
 
-        // Create temporary filename
-        let temp_filename = format!("{}-{}.tmp", app_info.package_name, app_info.version_name);
-        let temp_file_path = std::path::Path::new(&sanitized_download_path)
-            .join(&temp_filename)
+        // Create temporary filename from sanitized API metadata so it cannot
+        // escape the download directory or collide with concurrent runs.
+        let temp_file_path = temp_path(std::path::Path::new(&sanitized_download_path), app_info)
             .to_string_lossy()
-            .to_string();
+            .into_owned();
 
         log::info!("Temporary file path: {}", temp_file_path);
 
@@ -986,5 +1010,228 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Builds an `overallInfo` JSON response body advertising the given
+    /// package/version names (as an untrusted server might).
+    fn overall_info_json(package_name: &str, version_name: &str) -> Vec<u8> {
+        serde_json::json!({
+            "body": {
+                "appId": 42,
+                "appName": "Test App",
+                "packageName": package_name,
+                "versionName": version_name,
+                "shortDescription": "A test app",
+                "versionCode": 1,
+                "minSdkVersion": 21,
+                "maxSdkVersion": 34,
+                "targetSdkVersion": 33,
+                "fileSize": 0,
+                "iconUrl": "https://example.com/icon.png"
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// Builds a `download-link` JSON response body pointing at `url`.
+    fn download_link_json(url: &str) -> Vec<u8> {
+        serde_json::json!({
+            "downloadUrls": [{ "url": url, "size": 7 }]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// Builds an in-memory ZIP (valid APK fixture) containing `entries`.
+    fn make_container_zip_bytes(entries: &[&str]) -> Vec<u8> {
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(cursor);
+        for name in entries {
+            make_valid_apk_entry(&mut writer, name);
+        }
+        let cursor = writer.finish().unwrap();
+        cursor.into_inner()
+    }
+
+    #[tokio::test]
+    async fn download_rejects_traversal_in_api_metadata() {
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("../escape", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((200, download_link_json(&format!("{}/file", base))))
+            } else if request.starts_with("GET /file") {
+                Some((200, apk.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-traversal");
+        let download_dir = parent.join("download");
+
+        // The overallInfo advertises package_name "../escape". The download
+        // must be rejected rather than creating a file outside the dir.
+        let info = downloader.get_app_info("ru.example.app").await;
+        if let Ok(info) = info {
+            let result = downloader
+                .download_app(&info, download_dir.to_str().unwrap())
+                .await;
+            assert!(
+                result.is_err(),
+                "traversing metadata must be rejected, got: {:?}",
+                result
+            );
+        }
+
+        // No file may have been created outside the download directory.
+        let escaped = parent.join("escape-1.0.0.tmp");
+        assert!(
+            !escaped.exists(),
+            "temp file must not be created outside the download dir: {}",
+            escaped.display()
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_keeps_temp_files_inside_download_dir() {
+        let apk = make_container_zip_bytes(&["AndroidManifest.xml", "classes.dex"]);
+
+        let base_url_cell: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let handler_cell = Arc::clone(&base_url_cell);
+        let base_url = spawn_test_server(move |request| {
+            if request.starts_with("GET /applicationData/overallInfo") {
+                Some((200, overall_info_json("ru.example.app", "1.0.0")))
+            } else if request.starts_with("POST /v3/showcase/apps/download-link") {
+                let base = handler_cell.lock().unwrap().clone().unwrap();
+                Some((200, download_link_json(&format!("{}/file", base))))
+            } else if request.starts_with("GET /file") {
+                Some((200, apk.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        *base_url_cell.lock().unwrap() = Some(base_url.clone());
+
+        let mut config = crate::config::Config::default();
+        config.api.base_url = base_url;
+        let downloader = RuStoreDownloader::new(&config).unwrap();
+
+        let parent = uniq_temp_dir("rustore-tmpdir");
+        let download_dir = parent.join("download");
+
+        let info = downloader.get_app_info("ru.example.app").await.unwrap();
+        let result = downloader
+            .download_app(&info, download_dir.to_str().unwrap())
+            .await;
+        assert!(result.is_ok(), "download should succeed: {:?}", result);
+
+        // The download directory must contain only the final .apk (no temp).
+        let entries: Vec<_> = std::fs::read_dir(&download_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "download dir must contain only the final .apk, got {:?}",
+            entries
+        );
+        let apk_name = entries[0].to_string_lossy().into_owned();
+        assert!(
+            apk_name.ends_with(".apk"),
+            "expected a .apk, got: {}",
+            apk_name
+        );
+        assert!(
+            !apk_name.contains(".tmp"),
+            "no temp file may remain: {}",
+            apk_name
+        );
+
+        // The parent directory must contain only the download dir (no temp files).
+        let parent_entries: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            parent_entries,
+            vec![std::ffi::OsString::from("download")],
+            "parent must contain only the download dir"
+        );
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    fn test_app_info(package: &str, version: &str) -> crate::domain::AppInfo {
+        crate::domain::AppInfo {
+            app_id: 1,
+            app_name: "Test App".to_string(),
+            package_name: package.to_string(),
+            version_name: version.to_string(),
+            version_code: 1,
+            short_description: String::new(),
+            file_size: 0,
+            min_sdk_version: 21,
+            max_sdk_version: 34,
+            target_sdk_version: 33,
+            icon_url: String::new(),
+            download_url: None,
+            integration_type: "rustore".to_string(),
+            rating: None,
+            whats_new: None,
+            age_restriction: None,
+            app_ver_updated_at: None,
+            signature: None,
+        }
+    }
+
+    #[test]
+    fn temp_path_sanitizes_traversal_components() {
+        let app = test_app_info("../escape", "../../evil");
+        let base = std::path::Path::new("/downloads");
+        let path = temp_path(base, &app);
+
+        assert!(
+            path.starts_with(base),
+            "temp path must stay within base: {}",
+            path.display()
+        );
+
+        let name = path
+            .file_name()
+            .expect("temp path has a file name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !name.contains('/') && !name.contains('\\'),
+            "temp file name must not contain path separators: {}",
+            name
+        );
+        assert!(
+            !name.contains(".."),
+            "temp file name must not contain dot-dot: {}",
+            name
+        );
+        assert!(
+            name.ends_with(".tmp"),
+            "temp file name must end with .tmp: {}",
+            name
+        );
     }
 }
