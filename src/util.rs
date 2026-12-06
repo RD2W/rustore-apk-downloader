@@ -376,6 +376,14 @@ mod tests {
     }
 
     #[test]
+    fn is_valid_apk_file_rejects_missing_classes_dex() {
+        let path = std::env::temp_dir().join("test_manifest_only.apk");
+        make_zip(&path, &["AndroidManifest.xml"]);
+        assert!(!is_valid_apk_file(path.to_str().unwrap()).unwrap());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn is_valid_apk_file_rejects_non_zip_content() {
         let dir = std::env::temp_dir();
         let txt_path = dir.join("test_not_apk.txt");
