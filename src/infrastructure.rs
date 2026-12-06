@@ -640,29 +640,227 @@ impl AppRepository for RuStoreDownloader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn spawn_test_server() -> (String, tokio::task::JoinHandle<String>) {
+    /// Spawns a fake HTTP server bound to a random loopback port.
+    ///
+    /// For every accepted connection the raw request head (request line +
+    /// headers) is passed to `handler`, which returns an optional
+    /// `(status, body)`; `None` yields a 404. Each connection is served in its
+    /// own task, so the server keeps accepting until the runtime shuts down.
+    /// Returns the server's base URL (`http://127.0.0.1:PORT`).
+    async fn spawn_test_server<F>(handler: F) -> String
+    where
+        F: Fn(&str) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static,
+    {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
 
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 8192];
-            let n = socket.read(&mut buf).await.unwrap();
-            let request = String::from_utf8_lossy(&buf[..n]).to_string();
-            let response =
-                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            socket.write_all(response.as_bytes()).await.unwrap();
-            request
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = match listener.accept().await {
+                    Ok(conn) => conn,
+                    Err(_) => break,
+                };
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let _ = serve_connection(socket, &*handler).await;
+                });
+            }
         });
 
-        (format!("http://{}", addr), server)
+        format!("http://{}", addr)
+    }
+
+    /// Reads one request, dispatches it to `handler`, and writes the response.
+    async fn serve_connection<F>(
+        mut socket: tokio::net::TcpStream,
+        handler: &F,
+    ) -> std::io::Result<()>
+    where
+        F: Fn(&str) -> Option<(u16, Vec<u8>)>,
+    {
+        let Some(request) = read_request_head(&mut socket).await else {
+            return Ok(());
+        };
+
+        let (status, body) = handler(&request).unwrap_or((404, Vec::new()));
+        let head = format!(
+            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            status,
+            reason_phrase(status),
+            body.len()
+        );
+        socket.write_all(head.as_bytes()).await?;
+        socket.write_all(&body).await?;
+        Ok(())
+    }
+
+    /// Reads the request line + headers and consumes any body, returning the
+    /// head as a string. Consuming the body prevents a reset when a client
+    /// POSTs data and we reply then close the connection.
+    async fn read_request_head(socket: &mut tokio::net::TcpStream) -> Option<String> {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+
+        let header_end = loop {
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf
+                .windows(b"\r\n\r\n".len())
+                .position(|window| window == b"\r\n\r\n")
+            {
+                break pos;
+            }
+            if buf.len() > 64 * 1024 {
+                return None;
+            }
+        };
+
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+
+        let mut remaining = content_length(&buf[..header_end]);
+        while remaining > 0 {
+            let n = socket.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            remaining = remaining.saturating_sub(n);
+        }
+
+        Some(head)
+    }
+
+    /// Extracts the `Content-Length` value from a request head, defaulting to 0.
+    fn content_length(head: &[u8]) -> usize {
+        let head = String::from_utf8_lossy(head);
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0)
+    }
+
+    fn reason_phrase(status: u16) -> &'static str {
+        match status {
+            200 => "OK",
+            201 => "Created",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            500 => "Internal Server Error",
+            502 => "Bad Gateway",
+            503 => "Service Unavailable",
+            _ => "Unknown",
+        }
+    }
+
+    /// Creates a unique temporary directory named `{tag}-{pid}-{counter}`.
+    fn uniq_temp_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "{}-{}-{}",
+            tag,
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Writes a single minimal entry into an in-progress ZIP archive.
+    fn make_valid_apk_entry<W>(writer: &mut zip::ZipWriter<W>, name: &str)
+    where
+        W: std::io::Write + std::io::Seek,
+    {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"fixture").unwrap();
+    }
+
+    /// Creates a ZIP archive at `path` containing one entry per name in `entries`.
+    fn make_container_zip<P: AsRef<std::path::Path>>(path: P, entries: &[&str]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for name in entries {
+            make_valid_apk_entry(&mut writer, name);
+        }
+        writer.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_server_handles_multiple_connections() {
+        let base_url = spawn_test_server(|_request| Some((400, Vec::new()))).await;
+        let client = reqwest::Client::new();
+
+        let first = client
+            .get(format!("{}/first", base_url))
+            .send()
+            .await
+            .expect("first request should be served");
+        assert_eq!(first.status().as_u16(), 400);
+
+        let second = client
+            .get(format!("{}/second", base_url))
+            .send()
+            .await
+            .expect("second request should also be served");
+        assert_eq!(second.status().as_u16(), 400);
+    }
+
+    #[tokio::test]
+    async fn test_server_returns_handler_status_and_body() {
+        let base_url = spawn_test_server(|_request| Some((200, b"hello".to_vec()))).await;
+        let client = reqwest::Client::new();
+
+        let response = client
+            .get(format!("{}/ok", base_url))
+            .send()
+            .await
+            .expect("request should be served");
+
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.text().await.expect("readable body"), "hello");
+    }
+
+    #[tokio::test]
+    async fn test_server_returns_404_when_handler_returns_none() {
+        let base_url = spawn_test_server(|_request| None).await;
+        let client = reqwest::Client::new();
+
+        let response = client
+            .get(format!("{}/missing", base_url))
+            .send()
+            .await
+            .expect("request should be served");
+
+        assert_eq!(response.status().as_u16(), 404);
     }
 
     #[tokio::test]
     async fn test_get_app_info_sends_rustore_ver_code_header() {
-        let (base_url, server) = spawn_test_server().await;
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_in_handler = Arc::clone(&captured);
+        let base_url = spawn_test_server(move |request| {
+            *captured_in_handler.lock().unwrap() = Some(request.to_string());
+            Some((400, Vec::new()))
+        })
+        .await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -671,7 +869,11 @@ mod tests {
 
         let _ = downloader.get_app_info("ru.example.app").await;
 
-        let request = server.await.unwrap();
+        let request = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("server should have captured the request");
         let expected_header = format!("{}: 1000", HEADER_RUSTORE_VER_CODE.to_lowercase());
         assert!(
             request.to_lowercase().contains(&expected_header),
@@ -683,7 +885,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_rustore_ver_code_header_value_comes_from_config() {
-        let (base_url, server) = spawn_test_server().await;
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_in_handler = Arc::clone(&captured);
+        let base_url = spawn_test_server(move |request| {
+            *captured_in_handler.lock().unwrap() = Some(request.to_string());
+            Some((400, Vec::new()))
+        })
+        .await;
 
         let mut config = crate::config::Config::default();
         config.api.base_url = base_url;
@@ -692,12 +900,49 @@ mod tests {
 
         let _ = downloader.get_app_info("ru.example.app").await;
 
-        let request = server.await.unwrap();
+        let request = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("server should have captured the request");
         let expected_header = format!("{}: 9999", HEADER_RUSTORE_VER_CODE.to_lowercase());
         assert!(
             request.to_lowercase().contains(&expected_header),
             "Header must use configured value. Actual request:\n{}",
             request
         );
+    }
+
+    #[test]
+    fn uniq_temp_dir_creates_unique_directories() {
+        let first = uniq_temp_dir("rustore-test");
+        let second = uniq_temp_dir("rustore-test");
+
+        assert_ne!(first, second);
+        assert!(first.is_dir(), "{} should be a directory", first.display());
+        assert!(
+            second.is_dir(),
+            "{} should be a directory",
+            second.display()
+        );
+
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+
+    #[test]
+    fn make_container_zip_produces_valid_apk_fixture() {
+        let dir = uniq_temp_dir("rustore-apk-fixture");
+        let apk_path = dir.join("fixture.apk");
+
+        make_container_zip(&apk_path, &["AndroidManifest.xml", "classes.dex"]);
+
+        assert!(
+            crate::util::is_valid_apk_file(apk_path.to_str().unwrap())
+                .expect("fixture should be inspectable"),
+            "fixture zip with manifest + classes.dex must validate as an APK"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
