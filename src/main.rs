@@ -1,14 +1,6 @@
 use anyhow::Result;
 
-mod application;
-mod artifact;
-mod cli;
-mod config;
-mod display;
-mod domain;
-mod filenames;
-mod infrastructure;
-mod util;
+use rustore_apk_downloader::{application, cli, config, display, domain, infrastructure};
 
 #[tokio::main]
 async fn main() -> Result<()> {
