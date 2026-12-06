@@ -1,6 +1,10 @@
 use serde::Deserialize;
 
-use crate::infrastructure::{RUSTORE_BASE_URL, RUSTORE_VER_CODE};
+/// Base URL of the RuStore backend API.
+pub(crate) const RUSTORE_BASE_URL: &str = "https://backapi.rustore.ru";
+
+/// RuStore client version code sent with API requests.
+pub(crate) const RUSTORE_VER_CODE: &str = "1000";
 
 /// Errors produced while loading or validating config.toml.
 #[derive(Debug, thiserror::Error)]

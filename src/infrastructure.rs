@@ -118,18 +118,11 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// RuStore client version code sent with API requests.
-/// The backend rejects requests without this header (400 Bad Request).
-pub(crate) const RUSTORE_VER_CODE: &str = "1000";
-
 /// HTTP header name for the RuStore version code.
 const HEADER_RUSTORE_VER_CODE: &str = "ruStoreVerCode";
 
 /// HTTP content type for JSON API requests.
 const CONTENT_TYPE_JSON: &str = "application/json; charset=utf-8";
-
-/// Base URL of the RuStore backend API.
-pub(crate) const RUSTORE_BASE_URL: &str = "https://backapi.rustore.ru";
 
 /// API path: fetches app metadata by package name.
 const OVERALL_INFO_PATH: &str = "/applicationData/overallInfo";
