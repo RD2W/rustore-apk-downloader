@@ -100,7 +100,7 @@ struct DownloadUrl {
 }
 
 /// HTTP header name for the RuStore version code.
-pub(super) const HEADER_RUSTORE_VER_CODE: &str = "ruStoreVerCode";
+pub const HEADER_RUSTORE_VER_CODE: &str = "ruStoreVerCode";
 
 /// HTTP content type for JSON API requests.
 const CONTENT_TYPE_JSON: &str = "application/json; charset=utf-8";

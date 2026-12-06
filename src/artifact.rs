@@ -49,7 +49,7 @@ pub(crate) fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
 }
 
 /// Checks if a file is a valid APK file (by content, not extension).
-pub(crate) fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
+pub fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
     let path = Path::new(file_path);
     if !path.exists() {
         return Ok(false);
