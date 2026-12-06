@@ -3,6 +3,7 @@ authors = ["RD2W"]
 name = "rustore_apk_downloader"
 version = "1.4.0"
 edition = "2024"
+rust-version = "1.100"
 
 [dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "rustls"] }

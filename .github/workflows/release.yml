@@ -23,7 +23,7 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Strip binary
         run: strip target/release/rustore_apk_downloader
       - name: Install UPX
@@ -48,7 +48,7 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build with cross
-        run: cross build --target aarch64-unknown-linux-gnu --release
+        run: cross build --target aarch64-unknown-linux-gnu --release --locked
       - name: Install UPX
         uses: ./.github/actions/install-upx
       - name: UPX
@@ -76,7 +76,7 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --target x86_64-pc-windows-gnu --release
+        run: cargo build --target x86_64-pc-windows-gnu --release --locked
       - name: Install UPX
         uses: ./.github/actions/install-upx
       - name: UPX
@@ -100,7 +100,7 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --target x86_64-apple-darwin --release
+        run: cargo build --target x86_64-apple-darwin --release --locked
       - name: Strip binary
         run: strip target/x86_64-apple-darwin/release/rustore_apk_downloader
       - name: Upload artifact
@@ -119,7 +119,7 @@ jobs:
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --locked
       - name: Strip binary
         run: strip target/release/rustore_apk_downloader
       - name: Upload artifact
