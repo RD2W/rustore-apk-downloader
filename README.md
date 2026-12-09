@@ -9,7 +9,7 @@ A Rust CLI for downloading APK files from RuStore.ru and querying app metadata.
 - External source detection — `--info` shows when an app is loaded from third-parties and cannot be downloaded directly
 - Device profile emulation via `[device]` in config.toml — choose ABI, DPI, SDK version, locale, mobile services
 - JSON output for scripting and automation
-- SHA-256 file integrity verification
+- Calculates and logs a SHA-256 fingerprint of the downloaded file (debug level, informational only)
 - Automatic temp file cleanup on errors
 - Path sanitization against traversal attacks
 - OS-native TLS certificate verification (Windows, Linux, macOS)
@@ -77,12 +77,18 @@ base_url = "https://backapi.rustore.ru"
 rustore_ver_code = "1000"
 
 [network]
+# request_timeout_secs: overall cap applied to the metadata API requests
 request_timeout_secs = 30
+# download_timeout_secs: overall cap for an entire file download
 download_timeout_secs = 300
+# read_timeout_secs: per-read (inter-byte) idle timeout between bytes of a stream
+read_timeout_secs = 60
 
 [download]
 default_path = "./downloads"
 # Placeholders: {package}, {version}, {version_code}, {app_name}
+# File name only — no directory paths or path separators allowed;
+# ".." (parent-directory sequence) is rejected.
 file_name_template = "{package}-{version}.apk"
 
 [device]
@@ -95,8 +101,8 @@ supported_locales = ["ru"]
 screen_density = 480
 # Android SDK level (21+)
 sdk_version = 33
-# Request a unified APK without split bundles
-without_splits = false
+# Request a unified APK without split bundles (default: true)
+without_splits = true
 # Mobile services: GMS (Google), HMS (Huawei). Empty = none
 mobile_services = ["GMS"]
 
@@ -120,15 +126,12 @@ rustore_apk_downloader -j ru.yandex.yandexmaps | jq '"\(.file_size) bytes ≈ \(
 # Check if a specific package exists
 rustore_apk_downloader -j ru.yandex.yandexmaps > /dev/null && echo "exists"
 
-# Check if an app is downloadable (external apps have null download_url)
-url=$(rustore_apk_downloader -j ru.yandex.yandexmaps | jq -r '.download_url // "external"')
-echo "Download URL: $url"
+# Detect external-source apps (integration_type != "rustore"). Note: --json-info
+# no longer includes download_url; it is fetched lazily, only during a download.
+rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type}'
 
 # Get app_id for custom API use
 rustore_apk_downloader -j ru.yandex.yandexmaps | jq '.app_id'
-
-# Detect external-source apps (integration_type != "rustore")
-rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type, dl: .download_url}'
 
 # Save metadata and download separately
 rustore_apk_downloader -j ru.yandex.yandexmaps > meta.json
@@ -149,13 +152,17 @@ cargo build --release
 
 ### Cross-platform builds
 
+Linux binaries are built as statically-linked musl executables using `cargo-zigbuild` (requires `zig` on the host):
+
 ```bash
-make install-targets    # one-time: install cross and rustup targets
-make linux              # x86_64 + aarch64
+make install-targets    # one-time: install zig, cargo-zigbuild, cross and rustup targets
+make linux              # x86_64 + aarch64 (static musl)
 make windows            # x86_64
 make all                # all platforms
 make linux-upx          # linux + UPX compression (2.7 MB per binary)
 ```
+
+On Ubuntu, install zig with `snap install zig --classic --beta`.
 
 On macOS, build natively:
 ```bash
@@ -163,9 +170,9 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # or directly
 ```
 
-Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.1.0_linux-x86_64.tar.gz`.
+Built binaries are placed in `builds/`. Archives include version: `RuStore_ApkDownloader_v1.5.0_linux-x86_64.tar.gz`.
 
-> **Note:** x86_64 Linux uses native `cargo build` instead of `cross build` due to a GCC memcmp bug in the cross Docker image. The CI workflow (`release.yml`) handles this automatically.
+Release binaries are stripped via `[profile.release] strip = true` in `Cargo.toml`.
 
 ## Architecture
 
@@ -197,7 +204,7 @@ src/
 - `reqwest` 0.13 + `rustls` (pure Rust TLS, native OS cert store)
 - `tokio` 1.53 (async runtime)
 - `serde` / `serde_json` (serialization)
-- `zip` 8.6 (ZIP archive handling)
+- `zip` 9.1 (ZIP archive handling)
 - `sha2` 0.11 (SHA-256 hashing)
 - `regex` 1.12 (package name validation)
 - `toml` 1 (config file parsing)

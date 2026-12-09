@@ -11,8 +11,8 @@ ARCHIVE_PREFIX = RuStore_ApkDownloader_v$(VERSION)
 
 # Цели для различных платформ и архитектур (только те, которые можно собрать на Linux)
 LINUX_TARGETS = \
-    x86_64-unknown-linux-gnu \
-    aarch64-unknown-linux-gnu
+    x86_64-unknown-linux-musl \
+    aarch64-unknown-linux-musl
 
 WINDOWS_TARGETS = \
     x86_64-pc-windows-gnu
@@ -40,19 +40,17 @@ endef
 
 # ---- build-*: локальная разработка ----
 
-# Сборка для Linux x86_64 (нативный cargo — cross-образ имеет старый GCC с багом memcmp)
-build-x86_64-unknown-linux-gnu:
+# Сборка для Linux x86_64 (musl, статическая линковка через cargo-zigbuild)
+build-x86_64-unknown-linux-musl:
 	$(call create_build_dir,linux-x86_64)
-	cargo build --release
-	cp target/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME)
-	strip $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME) 2>/dev/null || true
+	cargo zigbuild --target x86_64-unknown-linux-musl --release
+	cp target/x86_64-unknown-linux-musl/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME)
 
-# Сборка для Linux aarch64
-build-aarch64-unknown-linux-gnu:
+# Сборка для Linux aarch64 (musl, статическая линковка через cargo-zigbuild)
+build-aarch64-unknown-linux-musl:
 	$(call create_build_dir,linux-aarch64)
-	cross build --target aarch64-unknown-linux-gnu --release
-	cp target/aarch64-unknown-linux-gnu/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME)
-	aarch64-linux-gnu-strip $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME) 2>/dev/null || true
+	cargo zigbuild --target aarch64-unknown-linux-musl --release
+	cp target/aarch64-unknown-linux-musl/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME)
 
 # Сборка для Windows x86_64
 build-x86_64-pc-windows-gnu:
@@ -60,7 +58,7 @@ build-x86_64-pc-windows-gnu:
 	cross build --target x86_64-pc-windows-gnu --release
 	cp target/x86_64-pc-windows-gnu/release/$(BINARY_NAME).exe $(OUTPUT_DIR)/windows-x86_64/$(BINARY_NAME).exe
 
-linux: build-x86_64-unknown-linux-gnu build-aarch64-unknown-linux-gnu
+linux: build-x86_64-unknown-linux-musl build-aarch64-unknown-linux-musl
 
 windows: build-x86_64-pc-windows-gnu
 
@@ -68,29 +66,27 @@ windows: build-x86_64-pc-windows-gnu
 
 # UPX versions of local builds — run `linux` first, then compress.
 # Gracefully skips if upx is not installed.
-linux-x86_64-upx: build-x86_64-unknown-linux-gnu
+linux-x86_64-upx: build-x86_64-unknown-linux-musl
 	upx --best $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME) 2>/dev/null || { echo "UPX not installed, skipping compression"; }
 
-linux-aarch64-upx: build-aarch64-unknown-linux-gnu
+linux-aarch64-upx: build-aarch64-unknown-linux-musl
 	upx --best $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME) 2>/dev/null || { echo "UPX not installed, skipping compression"; }
 
 linux-upx: linux-x86_64-upx linux-aarch64-upx
 
 # ---- release-*: CI/релизные сборки (с --locked) ----
 
-# Релизная сборка для Linux x86_64 (нативный cargo — cross-образ имеет старый GCC)
-release-x86_64-unknown-linux-gnu:
+# Релизная сборка для Linux x86_64 (musl, статическая линковка через cargo-zigbuild)
+release-x86_64-unknown-linux-musl:
 	$(call create_build_dir,linux-x86_64)
-	cargo build --release --locked
-	cp target/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME)
-	strip $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME) 2>/dev/null || true
+	cargo zigbuild --target x86_64-unknown-linux-musl --release --locked
+	cp target/x86_64-unknown-linux-musl/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-x86_64/$(BINARY_NAME)
 
-# Релизная сборка для Linux aarch64
-release-aarch64-unknown-linux-gnu:
+# Релизная сборка для Linux aarch64 (musl, статическая линковка через cargo-zigbuild)
+release-aarch64-unknown-linux-musl:
 	$(call create_build_dir,linux-aarch64)
-	cross build --target aarch64-unknown-linux-gnu --release --locked
-	cp target/aarch64-unknown-linux-gnu/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME)
-	aarch64-linux-gnu-strip $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME) 2>/dev/null || true
+	cargo zigbuild --target aarch64-unknown-linux-musl --release --locked
+	cp target/aarch64-unknown-linux-musl/release/$(BINARY_NAME) $(OUTPUT_DIR)/linux-aarch64/$(BINARY_NAME)
 
 # Релизная сборка для Windows x86_64
 release-x86_64-pc-windows-gnu:
@@ -131,18 +127,20 @@ package: all
 
 install-targets:
 	cargo install cross || echo "Cross is already installed"
+	cargo install cargo-zigbuild || echo "cargo-zigbuild is already installed"
 	rustup target add $(LINUX_TARGETS) $(WINDOWS_TARGETS)
+	@echo "Requires zig on the host. On Ubuntu: snap install zig --classic --beta"
 
 help:
 	@echo "Доступные цели:"
 	@echo "  all               - Собрать для всех поддерживаемых платформ"
-	@echo "  linux             - Собрать для Linux (x86_64, aarch64)"
+	@echo "  linux             - Собрать для Linux (x86_64, aarch64) — musl, статическая линковка"
 	@echo "  windows           - Собрать для Windows (x86_64)"
 	@echo "  linux-x86_64-upx  - Linux x86_64 + UPX сжатие"
 	@echo "  linux-aarch64-upx - Linux aarch64 + UPX сжатие"
 	@echo "  linux-upx         - Linux (обе арх.) + UPX сжатие"
 	@echo "  macos-native      - Собрать для macOS (только на macOS системе)"
 	@echo "  clean             - Удалить все собранные файлы"
-	@echo "  install-targets   - Установить целевые архитектуры"
+	@echo "  install-targets   - Установить zig, cargo-zigbuild, cross и rustup цели"
 	@echo "  package           - Собрать всё и упаковать в архивы (tar.gz / zip)"
 	@echo "  help              - Показать это сообщение"

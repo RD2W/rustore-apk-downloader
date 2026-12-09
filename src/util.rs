@@ -1,23 +1,19 @@
-use crate::domain::DomainError;
 use sha2::{Digest, Sha256};
-use std::io::Read;
-use std::path::Path;
 use tokio::io::AsyncReadExt;
-use zip::ZipArchive;
 
-/// Calculates SHA-256 hash of a file
-pub async fn calculate_file_hash(file_path: &str) -> Result<String, DomainError> {
-    let mut file = tokio::fs::File::open(file_path).await.map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for hashing: {}", e))
-    })?;
+/// Calculates SHA-256 hash of a file.
+///
+/// Returns a raw `std::io::Result` so the caller (the repository adapter)
+/// decides how to classify the operation (e.g. `RepositoryError::FileSystem`);
+/// this utility carries no domain or port error type of its own.
+pub async fn calculate_file_hash(file_path: &str) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(file_path).await?;
 
     let mut hasher = Sha256::new();
     let mut buffer = [0; 65536];
 
     loop {
-        let bytes_read = file.read(&mut buffer).await.map_err(|e| {
-            DomainError::FileSystemError(format!("Error reading file for hashing: {}", e))
-        })?;
+        let bytes_read = file.read(&mut buffer).await?;
 
         if bytes_read == 0 {
             break;
@@ -33,115 +29,17 @@ pub async fn calculate_file_hash(file_path: &str) -> Result<String, DomainError>
         .collect())
 }
 
-/// Validates ZIP archive entries for path traversal safety.
-pub fn validate_zip_file(zip_path: &str) -> Result<(), DomainError> {
-    let file = std::fs::File::open(zip_path)
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot open ZIP file: {}", e)))?;
-
-    let mut archive = ZipArchive::new(file)
-        .map_err(|e| DomainError::ValidationError(format!("Invalid ZIP file: {}", e)))?;
-
-    for i in 0..archive.len() {
-        let entry = archive
-            .by_index(i)
-            .map_err(|e| DomainError::ValidationError(format!("Error reading ZIP entry: {}", e)))?;
-
-        let file_name = entry.name();
-
-        if file_name.contains("..") || file_name.starts_with('/') || file_name.contains("../") {
-            return Err(DomainError::ValidationError(format!(
-                "ZIP archive contains dangerous file path: {}",
-                file_name
-            )));
-        }
-    }
-
-    Ok(())
-}
-
-/// Checks if a file is a valid APK file (by content, not extension).
-pub fn is_valid_apk_file(file_path: &str) -> Result<bool, DomainError> {
-    let path = Path::new(file_path);
-    if !path.exists() {
-        return Ok(false);
-    }
-
-    if !std::fs::metadata(file_path)
-        .map_err(|e| DomainError::FileSystemError(format!("Cannot access file metadata: {}", e)))?
-        .is_file()
-    {
-        return Ok(false);
-    }
-
-    let file = std::fs::File::open(file_path).map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for validation: {}", e))
-    })?;
-
-    let archive = match ZipArchive::new(file) {
-        Ok(archive) => archive,
-        Err(_) => return Ok(false),
-    };
-
-    let file_list: Vec<String> = archive.file_names().map(|name| name.to_string()).collect();
-    let has_manifest = file_list.iter().any(|name| name == "AndroidManifest.xml");
-    let has_classes_dex = file_list.iter().any(|name| name == "classes.dex");
-
-    Ok(has_manifest && has_classes_dex)
-}
-
-/// Helper function to check if a file is a ZIP file by magic number
-pub fn is_zip_file(file_path: &str) -> Result<bool, DomainError> {
-    let mut file = std::fs::File::open(file_path).map_err(|e| {
-        DomainError::FileSystemError(format!("Cannot open file for ZIP check: {}", e))
-    })?;
-
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic)
-        .map_err(|_| DomainError::FileSystemError("Cannot read file header".to_string()))?;
-
-    // ZIP files start with PK signature
-    Ok(magic[0] == 0x50 && magic[1] == 0x4B)
-}
-
-/// Validation utilities for package names
-pub fn validate_package_name(package_name: &str) -> Result<(), DomainError> {
-    use std::sync::LazyLock;
-    static PACKAGE_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$").unwrap()
-    });
-
-    if package_name.is_empty() {
-        return Err(DomainError::InvalidPackageName(
-            "Package name must be a non-empty string".to_string(),
-        ));
-    }
-
-    if !PACKAGE_REGEX.is_match(package_name) {
-        return Err(DomainError::InvalidPackageName(format!(
-            "Invalid package name format: {}",
-            package_name
-        )));
-    }
-
-    // Check for dangerous sequences
-    if package_name.contains("..") || package_name.contains("/") || package_name.contains("\\") {
-        return Err(DomainError::InvalidPackageName(format!(
-            "Package name contains invalid characters: {}",
-            package_name
-        )));
-    }
-
-    Ok(())
-}
-
-/// Cleans up a Windows path by removing the \\?\ prefix if present
-/// This is used to return user-friendly paths on Windows
-pub fn clean_windows_path(path: &str) -> String {
-    if path.starts_with(r"\\?\") {
-        path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
-    } else {
-        path.to_string()
-    }
+/// Removes terminal control characters (e.g. ANSI escape sequences) from an
+/// untrusted string before it is printed to the terminal. Keeps `\n` and `\t`.
+///
+/// `pub` (not `pub(crate)`) so the binary crate can sanitize raw values it
+/// prints directly (e.g. `version_name` from the `ApkVersion` action), which
+/// lives outside the library crate's `pub(crate)` visibility.
+pub fn sanitize_for_display(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect()
 }
 
 #[cfg(test)]
@@ -149,125 +47,6 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
-
-    // ===== validate_package_name tests =====
-
-    #[test]
-    fn test_valid_package_names() {
-        let valid_names = vec![
-            "com.example.app",
-            "org.my_company.my_application",
-            "com.test.v1.app",
-            "com.a.b.c.d",
-            "com.example123.app456",
-        ];
-
-        for name in valid_names {
-            assert!(
-                validate_package_name(name).is_ok(),
-                "Expected '{}' to be valid",
-                name
-            );
-        }
-    }
-
-    #[test]
-    fn test_empty_package_name() {
-        let result = validate_package_name("");
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            DomainError::InvalidPackageName(msg) => {
-                assert!(msg.contains("non-empty"));
-            }
-            other => panic!("Expected InvalidPackageName, got: {:?}", other),
-        }
-    }
-
-    #[test]
-    fn test_invalid_package_names() {
-        let invalid_names = vec![
-            "123.com.example",
-            "com..example",
-            "com/example/app",
-            "com\\example\\app",
-            "com.example.app..test",
-            ".com.example",
-            "com.example.",
-        ];
-
-        for name in invalid_names {
-            assert!(
-                validate_package_name(name).is_err(),
-                "Expected '{}' to be invalid",
-                name
-            );
-        }
-    }
-
-    #[test]
-    fn test_package_name_with_path_traversal() {
-        let result = validate_package_name("com.example../app");
-        assert!(result.is_err());
-    }
-
-    // ===== clean_windows_path tests =====
-
-    #[test]
-    fn test_clean_windows_path_without_prefix() {
-        let path = "C:\\Users\\test\\Downloads";
-        assert_eq!(clean_windows_path(path), path.to_string());
-    }
-
-    #[test]
-    fn test_clean_windows_path_with_prefix() {
-        let path = r"\\?\C:\Users\test\Downloads";
-        let expected = "C:\\Users\\test\\Downloads";
-        assert_eq!(clean_windows_path(path), expected);
-    }
-
-    // ===== is_zip_file tests =====
-
-    #[test]
-    fn test_is_zip_file_with_real_zip() {
-        // Create a minimal ZIP file
-        let dir = std::env::temp_dir();
-        let zip_path = dir.join("test_zip_check.zip");
-        {
-            let mut file = File::create(&zip_path).unwrap();
-            // ZIP magic number: PK (0x50 0x4B)
-            file.write_all(&[0x50, 0x4B, 0x03, 0x04]).unwrap();
-        }
-
-        let result = is_zip_file(zip_path.to_str().unwrap());
-        assert!(result.is_ok());
-        assert!(result.unwrap());
-
-        // Cleanup
-        std::fs::remove_file(&zip_path).ok();
-    }
-
-    #[test]
-    fn test_is_zip_file_with_non_zip() {
-        let dir = std::env::temp_dir();
-        let txt_path = dir.join("test_not_zip.txt");
-        {
-            let mut file = File::create(&txt_path).unwrap();
-            file.write_all(b"This is not a zip file").unwrap();
-        }
-
-        let result = is_zip_file(txt_path.to_str().unwrap());
-        assert!(result.is_ok());
-        assert!(!result.unwrap());
-
-        // Cleanup
-        std::fs::remove_file(&txt_path).ok();
-    }
-
-    #[test]
-    fn test_is_zip_file_with_nonexistent_file() {
-        let result = is_zip_file("/nonexistent/file.zip");
-        assert!(result.is_err());
-    }
 
     // ===== calculate_file_hash tests =====
 
@@ -297,32 +76,20 @@ mod tests {
         let result = calculate_file_hash("/nonexistent/file.txt").await;
         assert!(result.is_err());
         match result.unwrap_err() {
-            DomainError::FileSystemError(_) => {}
-            other => panic!("Expected FileSystemError, got: {:?}", other),
+            e if e.kind() == std::io::ErrorKind::NotFound => {}
+            other => panic!("Expected a NotFound error, got: {:?}", other),
         }
     }
 
-    // ===== validate_zip_file tests =====
+    // ===== sanitize_for_display tests =====
 
     #[test]
-    fn test_validate_zip_file_with_minimal_zip() {
-        let dir = std::env::temp_dir();
-        let zip_path = dir.join("test_valid_zip.zip");
-        {
-            let mut file = File::create(&zip_path).unwrap();
-            file.write_all(&[0x50, 0x4B, 0x03, 0x04]).unwrap();
-            file.write_all(&[0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-                .unwrap();
-        }
-
-        let _ = validate_zip_file(zip_path.to_str().unwrap());
-
-        std::fs::remove_file(&zip_path).ok();
-    }
-
-    #[test]
-    fn test_validate_zip_file_nonexistent() {
-        let result = validate_zip_file("/nonexistent/file.zip");
-        assert!(result.is_err());
+    fn sanitize_for_display_strips_control_chars() {
+        assert_eq!(sanitize_for_display("a\x1b[31mred\x07b"), "a[31mredb");
+        assert_eq!(
+            sanitize_for_display("line1\nline2\ttab"),
+            "line1\nline2\ttab"
+        );
+        assert_eq!(sanitize_for_display("ok"), "ok");
     }
 }

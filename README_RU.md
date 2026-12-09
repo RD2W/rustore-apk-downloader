@@ -9,7 +9,7 @@
 - Определение внешних источников — `--info` показывает, когда приложение загружено из стороннего источника и недоступно для прямой загрузки
 - Эмуляция профиля устройства через `[device]` в config.toml — выбор ABI, DPI, версии SDK, локали, мобильных сервисов
 - Вывод в JSON для скриптов и автоматизации
-- Проверка целостности файлов по SHA-256
+- Вычисление и запись в лог SHA-256-отпечатка скачанного файла (уровень debug, только для информации)
 - Автоматическая очистка временных файлов при ошибках
 - Защита от path traversal атак
 - TLS с системными сертификатами (Windows, Linux, macOS)
@@ -77,12 +77,18 @@ base_url = "https://backapi.rustore.ru"
 rustore_ver_code = "1000"
 
 [network]
+# request_timeout_secs: общий лимит для запросов к API метаданных
 request_timeout_secs = 30
+# download_timeout_secs: общий лимит на всё скачивание файла
 download_timeout_secs = 300
+# read_timeout_secs: межбайтовый таймаут бездействия при чтении потока
+read_timeout_secs = 60
 
 [download]
 default_path = "./downloads"
 # Плейсхолдеры: {package}, {version}, {version_code}, {app_name}
+# Только имя файла — без путей и разделителей каталогов;
+# последовательность ".." (переход в родительский каталог) запрещена.
 file_name_template = "{package}-{version}.apk"
 
 [device]
@@ -95,8 +101,8 @@ supported_locales = ["ru"]
 screen_density = 480
 # Уровень Android SDK (21+)
 sdk_version = 33
-# Запросить unified APK без split-пакетов
-without_splits = false
+# Запросить unified APK без split-пакетов (по умолчанию: true)
+without_splits = true
 # Мобильные сервисы: GMS (Google), HMS (Huawei). Пусто — без сервисов
 mobile_services = ["GMS"]
 
@@ -120,15 +126,13 @@ rustore_apk_downloader -j ru.yandex.yandexmaps | jq '"\(.file_size) байт ≈
 # Проверить существование пакета
 rustore_apk_downloader -j ru.yandex.yandexmaps > /dev/null && echo "существует"
 
-# Проверить, доступно ли приложение для скачивания (у внешних download_url = null)
-url=$(rustore_apk_downloader -j ru.yandex.yandexmaps | jq -r '.download_url // "внешний источник"')
-echo "Ссылка: $url"
+# Определить внешние приложения (integration_type != "rustore"). Внимание:
+# --json-info больше не содержит download_url; он запрашивается лениво и только
+# во время скачивания.
+rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type}'
 
 # Получить app_id для использования в API
 rustore_apk_downloader -j ru.yandex.yandexmaps | jq '.app_id'
-
-# Определить внешние приложения (integration_type != "rustore")
-rustore_apk_downloader -j com.eshare.clientv2 | jq '{src: .integration_type, dl: .download_url}'
 
 # Сохранить метаданные и скачать отдельно
 rustore_apk_downloader -j ru.yandex.yandexmaps > meta.json
@@ -149,13 +153,17 @@ cargo build --release
 
 ### Кроссплатформенная сборка
 
+Бинарники под Linux собираются как статически слинкованные musl-исполняемые файлы через `cargo-zigbuild` (требуется `zig` на хосте):
+
 ```bash
-make install-targets    # установка cross и rustup целей
-make linux              # x86_64 + aarch64
+make install-targets    # установка zig, cargo-zigbuild, cross и rustup целей
+make linux              # x86_64 + aarch64 (статический musl)
 make windows            # x86_64
 make all                # все платформы
 make linux-upx          # linux + UPX-сжатие (2,7 МБ на бинарник)
 ```
+
+На Ubuntu установите zig: `snap install zig --classic --beta`.
 
 На macOS — нативная сборка:
 ```bash
@@ -163,9 +171,9 @@ make macos-native       # x86_64 + aarch64
 cargo build --release   # или напрямую
 ```
 
-Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.1.0_linux-x86_64.tar.gz`.
+Бинарники помещаются в `builds/`. Архивы включают версию: `RuStore_ApkDownloader_v1.5.0_linux-x86_64.tar.gz`.
 
-> **Примечание:** для Linux x86_64 используется нативный `cargo build` вместо `cross build` из-за бага GCC (memcmp) в Docker-образе cross. CI-воркфлоу (`release.yml`) учитывает это автоматически.
+Релизные бинарники стрипаются через `[profile.release] strip = true` в `Cargo.toml`.
 
 ## Архитектура
 
@@ -196,7 +204,7 @@ src/
 - `reqwest` 0.13 + `rustls` (чистый Rust TLS, системные сертификаты)
 - `tokio` 1.53 (асинхронный рантайм)
 - `serde` / `serde_json` (сериализация)
-- `zip` 8.6 (работа с ZIP-архивами)
+- `zip` 9.1 (работа с ZIP-архивами)
 - `sha2` 0.11 (SHA-256)
 - `regex` 1.12 (валидация имени пакета)
 - `toml` 1 (парсинг config.toml)

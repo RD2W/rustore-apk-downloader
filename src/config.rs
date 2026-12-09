@@ -1,6 +1,10 @@
 use serde::Deserialize;
 
-use crate::infrastructure::{RUSTORE_BASE_URL, RUSTORE_VER_CODE};
+/// Base URL of the RuStore backend API.
+pub(crate) const RUSTORE_BASE_URL: &str = "https://backapi.rustore.ru";
+
+/// RuStore client version code sent with API requests.
+pub(crate) const RUSTORE_VER_CODE: &str = "1000";
 
 /// Errors produced while loading or validating config.toml.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +53,7 @@ impl Default for ApiConfig {
 pub struct NetworkConfig {
     pub request_timeout_secs: u64,
     pub download_timeout_secs: u64,
+    pub read_timeout_secs: u64,
 }
 
 impl Default for NetworkConfig {
@@ -56,6 +61,7 @@ impl Default for NetworkConfig {
         Self {
             request_timeout_secs: 30,
             download_timeout_secs: 300,
+            read_timeout_secs: 60,
         }
     }
 }
@@ -100,7 +106,7 @@ impl Default for DeviceConfig {
             supported_locales: vec!["ru".to_string()],
             screen_density: 480,
             sdk_version: 33,
-            without_splits: false,
+            without_splits: true,
             mobile_services: vec!["GMS".to_string()],
         }
     }
@@ -161,7 +167,6 @@ impl Config {
             .map_err(|e| ConfigError::ParseError(path.to_string(), e.to_string()))?;
 
         config.validate(path)?;
-        eprintln!("Loaded config from {}", path);
         Ok(config)
     }
 
@@ -182,6 +187,41 @@ impl Config {
                 ),
             )
         })?;
+
+        if self.network.request_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.request_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
+        if self.network.download_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.download_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
+        if self.network.read_timeout_secs == 0 {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "network.read_timeout_secs must be greater than 0".to_string(),
+            ));
+        }
+
+        let is_localhost = is_localhost_http(&self.api.base_url);
+        if !is_localhost && !self.api.base_url.starts_with("https://") {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "api.base_url must use HTTPS scheme; plain HTTP is allowed only for localhost test servers"
+                    .to_string(),
+            ));
+        }
+
+        if self.api.rustore_ver_code.trim().is_empty() {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                "api.rustore_ver_code must not be empty".to_string(),
+            ));
+        }
 
         const VALID_ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
         for abi in &self.device.supported_abis {
@@ -216,6 +256,16 @@ impl Config {
                 ),
             ));
         }
+        const VALID_SCREEN_DENSITIES: [i64; 6] = [120, 160, 240, 320, 480, 640];
+        if !VALID_SCREEN_DENSITIES.contains(&self.device.screen_density) {
+            return Err(ConfigError::ValidationError(
+                path.to_string(),
+                format!(
+                    "invalid device.screen_density {}; allowed: {:?}",
+                    self.device.screen_density, VALID_SCREEN_DENSITIES
+                ),
+            ));
+        }
         const VALID_MOBILE_SERVICES: [&str; 2] = ["GMS", "HMS"];
         for ms in &self.device.mobile_services {
             if !VALID_MOBILE_SERVICES.contains(&ms.as_str()) {
@@ -233,9 +283,30 @@ impl Config {
     }
 }
 
-/// Checks that a file name template contains only known placeholders.
+/// Returns `true` if `base_url` is a plain-HTTP localhost URL (allowed for
+/// test/mock servers). Each candidate host must be followed by `:`, `/` or the
+/// end of the string so a value like `http://127.0.0.1evil.com` is not
+/// mistaken for loopback — `http://127.0.0.1` is only a prefix here when the
+/// next character is a host-separator we accept.
+fn is_localhost_http(base_url: &str) -> bool {
+    const HOSTS: [&str; 3] = ["http://127.0.0.1", "http://localhost", "http://[::1]"];
+    HOSTS.iter().any(|host| {
+        if !base_url.starts_with(host) {
+            return false;
+        }
+        // Next char must be a port separator, path separator, or end of input.
+        base_url[host.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == ':' || c == '/')
+    })
+}
+
+/// Checks that a file name template contains only known placeholders and is a
+/// plain file name: no path separators, no parent-directory traversal, no
+/// absolute path, and no Windows-reserved base name.
 pub fn validate_template(template: &str) -> Result<(), ConfigError> {
-    let re = regex::Regex::new(r"\{([^{}]*)}").expect("static regex");
+    let re = crate::filenames::placeholder_regex();
     for cap in re.captures_iter(template) {
         let name = &cap[1];
         if !ALLOWED_PLACEHOLDERS.contains(&name) {
@@ -248,41 +319,53 @@ pub fn validate_template(template: &str) -> Result<(), ConfigError> {
             ));
         }
     }
+
+    if template.trim().is_empty() {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must not be empty".to_string(),
+        ));
+    }
+
+    if template.contains('/') || template.contains('\\') {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must be a plain file name without path separators".to_string(),
+        ));
+    }
+
+    if template.contains("..") {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "parent directory sequence not allowed".to_string(),
+        ));
+    }
+
+    if std::path::Path::new(template).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::RootDir | std::path::Component::Prefix(_)
+        )
+    }) {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template must not be an absolute path".to_string(),
+        ));
+    }
+
+    let stem_upper = template
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if crate::filenames::WINDOWS_RESERVED_NAMES.contains(&stem_upper.as_str()) {
+        return Err(ConfigError::ValidationError(
+            "download.file_name_template".to_string(),
+            "file name template uses a Windows-reserved name".to_string(),
+        ));
+    }
+
     Ok(())
-}
-
-/// Renders the output APK file name from a template and app info.
-/// Substituted values are sanitized so the result cannot escape the
-/// download directory or contain characters invalid on Windows.
-pub fn render_file_name(template: &str, app: &crate::domain::AppInfo) -> String {
-    let rendered = template
-        .replace("{package}", &sanitize_component(&app.package_name))
-        .replace("{version}", &sanitize_component(&app.version_name))
-        .replace("{version_code}", &app.version_code.to_string())
-        .replace("{app_name}", &sanitize_component(&app.app_name));
-
-    if rendered.to_lowercase().ends_with(".apk") {
-        rendered
-    } else {
-        format!("{}.apk", rendered)
-    }
-}
-
-fn sanitize_component(value: &str) -> String {
-    let mut result: String = value
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '"' | '*' | '?' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-
-    while result.contains("..") {
-        result = result.replace("..", "_");
-    }
-
-    result
 }
 
 #[cfg(test)]
@@ -352,13 +435,14 @@ mod tests {
         assert_eq!(c.api.rustore_ver_code, "1000");
         assert_eq!(c.network.request_timeout_secs, 30);
         assert_eq!(c.network.download_timeout_secs, 300);
+        assert_eq!(c.network.read_timeout_secs, 60);
         assert_eq!(c.download.default_path, "./downloads");
         assert_eq!(c.download.file_name_template, "{package}-{version}.apk");
         assert_eq!(c.device.supported_abis, vec!["arm64-v8a"]);
         assert_eq!(c.device.supported_locales, vec!["ru"]);
         assert_eq!(c.device.screen_density, 480);
         assert_eq!(c.device.sdk_version, 33);
-        assert!(!c.device.without_splits);
+        assert!(c.device.without_splits);
         assert_eq!(c.device.mobile_services, vec!["GMS"]);
         assert_eq!(c.log.level, "error");
     }
@@ -373,6 +457,7 @@ rustore_ver_code = "1001"
 [network]
 request_timeout_secs = 10
 download_timeout_secs = 60
+read_timeout_secs = 45
 
 [download]
 default_path = "/tmp/apks"
@@ -386,6 +471,7 @@ level = "debug"
         assert_eq!(c.api.rustore_ver_code, "1001");
         assert_eq!(c.network.request_timeout_secs, 10);
         assert_eq!(c.network.download_timeout_secs, 60);
+        assert_eq!(c.network.read_timeout_secs, 45);
         assert_eq!(c.download.default_path, "/tmp/apks");
         assert_eq!(c.download.file_name_template, "{package}.apk");
         assert_eq!(c.log.level, "debug");
@@ -472,27 +558,154 @@ mobile_services = ["GMS", "NOKIA"]
         assert!(toml::from_str::<Config>("[api]\nbase_uri = \"typo\"").is_err());
     }
 
-    fn mock_app() -> crate::domain::AppInfo {
-        crate::domain::AppInfo {
-            app_id: 42,
-            app_name: "My App: The/Best?".to_string(),
-            package_name: "com.example.app".to_string(),
-            version_name: "1.2.3".to_string(),
-            version_code: 42,
-            short_description: String::new(),
-            file_size: 0,
-            min_sdk_version: 0,
-            max_sdk_version: 0,
-            target_sdk_version: 0,
-            icon_url: String::new(),
-            download_url: None,
-            integration_type: "rustore".to_string(),
-            rating: None,
-            whats_new: None,
-            age_restriction: None,
-            app_ver_updated_at: None,
-            signature: None,
+    #[test]
+    fn validate_rejects_zero_request_and_download_timeouts() {
+        let req = write_temp_config(
+            "rustore-test-zero-req-timeout.toml",
+            "[network]\nrequest_timeout_secs = 0\n",
+        );
+        let err = Config::load(Some(req.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&req).unwrap();
+        assert!(
+            err.to_string().contains("request_timeout_secs"),
+            "must mention request_timeout_secs: {}",
+            err
+        );
+
+        let dl = write_temp_config(
+            "rustore-test-zero-dl-timeout.toml",
+            "[network]\ndownload_timeout_secs = 0\n",
+        );
+        let err = Config::load(Some(dl.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&dl).unwrap();
+        assert!(
+            err.to_string().contains("download_timeout_secs"),
+            "must mention download_timeout_secs: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn validate_rejects_plain_http_base_url() {
+        let bad = write_temp_config(
+            "rustore-test-bad-baseurl.toml",
+            "[api]\nbase_url = \"http://example.com\"\n",
+        );
+        let err = Config::load(Some(bad.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&bad).unwrap();
+        assert!(
+            err.to_string().contains("base_url"),
+            "must mention base_url: {}",
+            err
+        );
+        assert!(
+            err.to_string().contains("HTTPS"),
+            "must mention HTTPS: {}",
+            err
+        );
+
+        let ok = write_temp_config(
+            "rustore-test-good-baseurl.toml",
+            "[api]\nbase_url = \"https://example.com\"\n",
+        );
+        assert!(Config::load(Some(ok.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&ok).unwrap();
+
+        // Plain http on localhost (test/mock servers) must be accepted.
+        let local = write_temp_config(
+            "rustore-test-local-baseurl.toml",
+            "[api]\nbase_url = \"http://127.0.0.1:8080\"\n",
+        );
+        assert!(Config::load(Some(local.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&local).unwrap();
+    }
+
+    #[test]
+    fn validate_host_boundary_for_plain_http_localhost() {
+        // A host prefix bug (starts_with + no following-character check) would
+        // accept `http://127.0.0.1evil.com` as loopback. The boundary check must
+        // reject it while still accepting genuine loopback variants.
+        let cases: &[(&str, bool)] = &[
+            // Ok: port, path, or bare localhost form.
+            ("http://127.0.0.1:8080", true),
+            ("http://127.0.0.1/", true),
+            ("http://localhost", true),
+            ("http://localhost:9000", true),
+            ("http://[::1]", true),
+            ("http://[::1]:80", true),
+            // Err: host is a proper prefix of a longer, non-loopback host.
+            ("http://127.0.0.1evil.com", false),
+            ("http://localhostevil.com", false),
+            // Err: plain http to a remote host is still rejected.
+            ("http://example.com", false),
+        ];
+
+        for (i, (base_url, expected_ok)) in cases.iter().enumerate() {
+            let path = write_temp_config(
+                &format!("rustore-test-hostbound-{i}.toml"),
+                &format!("[api]\nbase_url = \"{base_url}\"\n"),
+            );
+            let result = Config::load(Some(path.to_str().unwrap()));
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                result.is_ok(),
+                *expected_ok,
+                "base_url = {base_url:?} expected {}",
+                if *expected_ok { "Ok" } else { "Err" }
+            );
         }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_screen_density() {
+        let bad = write_temp_config(
+            "rustore-test-bad-density.toml",
+            "[device]\nscreen_density = 123\n",
+        );
+        let err = Config::load(Some(bad.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&bad).unwrap();
+        assert!(
+            err.to_string().contains("screen_density"),
+            "must mention screen_density: {}",
+            err
+        );
+
+        let ok = write_temp_config(
+            "rustore-test-good-density.toml",
+            "[device]\nscreen_density = 480\n",
+        );
+        assert!(Config::load(Some(ok.to_str().unwrap())).is_ok());
+        std::fs::remove_file(&ok).unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_empty_rustore_ver_code() {
+        let path = write_temp_config(
+            "rustore-test-empty-vercode.toml",
+            "[api]\nrustore_ver_code = \"  \"\n",
+        );
+        let err = Config::load(Some(path.to_str().unwrap())).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            err.to_string().contains("rustore_ver_code"),
+            "must mention rustore_ver_code: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_network_read_timeout_validation_rejects_zero() {
+        let text = r#"
+[network]
+read_timeout_secs = 0
+"#;
+        let c: Config = toml::from_str(text).unwrap();
+        let err = c.validate("test.toml").unwrap_err();
+        assert!(
+            err.to_string().contains("read_timeout_secs"),
+            "must mention read_timeout_secs: {}",
+            err
+        );
     }
 
     #[test]
@@ -518,35 +731,59 @@ mobile_services = ["GMS", "NOKIA"]
     }
 
     #[test]
-    fn test_render_file_name_substitutes_all_placeholders() {
-        let name = render_file_name("{package}_{version}_{version_code}.apk", &mock_app());
-        assert_eq!(name, "com.example.app_1.2.3_42.apk");
+    fn rejects_template_with_parent_dir() {
+        assert!(matches!(
+            validate_template("../{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
     }
 
     #[test]
-    fn test_render_file_name_appends_apk_extension() {
-        let name = render_file_name("{package}", &mock_app());
-        assert_eq!(name, "com.example.app.apk");
+    fn rejects_template_with_absolute_path() {
+        assert!(matches!(
+            validate_template("/tmp/{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
     }
 
     #[test]
-    fn test_render_file_name_sanitizes_dangerous_characters() {
-        let name = render_file_name("{app_name}.apk", &mock_app());
-        assert!(!name.contains('/'), "slash must be sanitized: {}", name);
-        assert!(!name.contains(':'), "colon must be sanitized: {}", name);
-        assert!(
-            !name.contains('?'),
-            "question mark must be sanitized: {}",
-            name
-        );
+    fn rejects_template_with_separator() {
+        assert!(matches!(
+            validate_template("sub/{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("sub\\{package}.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
     }
 
     #[test]
-    fn test_render_file_name_neutralizes_path_traversal() {
-        let mut app = mock_app();
-        app.version_name = "../../etc/passwd".to_string();
-        let name = render_file_name("{package}-{version}.apk", &app);
-        assert!(!name.contains(".."), "dot-dot must be removed: {}", name);
-        assert!(!name.contains('/'), "slash must be removed: {}", name);
+    fn rejects_template_with_windows_reserved() {
+        assert!(matches!(
+            validate_template("CON.apk"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("NUL"),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn rejects_blank_template() {
+        assert!(matches!(
+            validate_template(""),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+        assert!(matches!(
+            validate_template("   "),
+            Err(ConfigError::ValidationError(_, _))
+        ));
+    }
+
+    #[test]
+    fn accepts_plain_placeholders() {
+        assert!(validate_template("{package}-{version}.apk").is_ok());
     }
 }
